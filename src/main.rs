@@ -1,4 +1,4 @@
-mod commands;
+use Pit::commands;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]

@@ -1,0 +1,120 @@
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
+use sha1::{Sha1, Digest};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectType {
+    Blob,
+    Tree,
+    Commit,
+    Tag,
+}
+
+impl ObjectType {
+    /// Returns the exact lowercase header word Git expects.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ObjectType::Blob => "blob",
+            ObjectType::Tree => "tree",
+            ObjectType::Commit => "commit",
+            ObjectType::Tag => "tag",
+        }
+    }
+
+    /// Parses a Git object header word back into an `ObjectType`.
+    pub fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "blob" => Ok(ObjectType::Blob),
+            "tree" => Ok(ObjectType::Tree),
+            "commit" => Ok(ObjectType::Commit),
+            "tag" => Ok(ObjectType::Tag),
+            _ => Err(format!("Unknown Git object type: '{s}'")),
+        }
+    }
+}
+
+/// Converts a 40-char hex SHA-1 hash into `<objects_dir>/<2>/<38>`.
+pub fn object_path(objects_dir: &Path, hash_hex: &str) -> Result<PathBuf, String> {
+    if hash_hex.len() != 40 {
+        return Err(format!("Invalid SHA-1 hash length: '{}'", hash_hex));
+    }
+    let (dir_name, file_name) = hash_hex.split_at(2);
+    Ok(objects_dir.join(dir_name).join(file_name))
+}
+
+/// Prepends `<type> <len>\0`, hashes with SHA-1, zlib-compresses, and writes to `.pit/objects/`.
+/// Returns the raw 20-byte SHA-1 hash.
+pub fn write_object(objects_dir: &Path, obj_type: ObjectType, content: &[u8],) -> Result<[u8; 20], String> {
+    // Build "<type> <len>\0<content>"
+    let mut store = format!("{} {}\0", obj_type.as_str(), content.len()).into_bytes();
+    store.extend_from_slice(content);
+
+    let hash_bytes: [u8; 20] = Sha1::digest(&store).into();
+    let hash_hex = hex::encode(hash_bytes);
+    let obj_path = object_path(objects_dir, &hash_hex)?;
+
+    // Content-addressed: skip writing if this exact object already exists
+    if !obj_path.exists() {
+        if let Some(parent) = obj_path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create object dir: {e}"))?;
+        }
+
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(&store)
+            .map_err(|e| format!("Failed to compress object: {e}"))?;
+        let compressed = encoder
+            .finish()
+            .map_err(|e| format!("Failed to finish compression: {e}"))?;
+
+        fs::write(&obj_path, compressed)
+            .map_err(|e| format!("Failed to write object: {e}"))?;
+    }
+
+    Ok(hash_bytes)
+}
+
+/// Reads and decompresses an object from `.pit/objects/`, returning `(ObjectType, raw_body)`.
+pub fn read_object(objects_dir: &Path, hash_hex: &str) -> Result<(ObjectType, Vec<u8>), String> {
+    let obj_path = object_path(objects_dir, hash_hex)?;
+    let compressed = fs::read(&obj_path)
+        .map_err(|e| format!("Failed to read object '{hash_hex}': {e}"))?;
+
+    let mut decoder = ZlibDecoder::new(&compressed[..]);
+    let mut data = Vec::new();
+    decoder
+        .read_to_end(&mut data)
+        .map_err(|e| format!("Failed to decompress object '{hash_hex}': {e}"))?;
+
+    // Split at the first null byte: "<type> <len>" | "<raw_body>"
+    let null_pos = data
+        .iter()
+        .position(|&b| b == 0)
+        .ok_or_else(|| format!("Corrupted object '{hash_hex}': missing null byte"))?;
+
+    let header = std::str::from_utf8(&data[..null_pos])
+        .map_err(|_| format!("Corrupted object '{hash_hex}': invalid UTF-8 header"))?;
+
+    let (type_str, len_str) = header
+        .split_once(' ')
+        .ok_or_else(|| format!("Corrupted object '{hash_hex}': malformed header"))?;
+
+    let expected_len: usize = len_str
+        .parse()
+        .map_err(|_| format!("Corrupted object '{hash_hex}': invalid length"))?;
+
+    let body = data[null_pos + 1..].to_vec();
+    if body.len() != expected_len {
+        return Err(format!(
+            "Corrupted object '{hash_hex}': length mismatch (expected {expected_len}, got {})",
+            body.len()
+        ));
+    }
+
+    Ok((ObjectType::from_str(type_str)?, body))
+}
