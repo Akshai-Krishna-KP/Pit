@@ -15,9 +15,15 @@ enum Commands {
         files: Vec<String>,
     },
     Commit {
+        #[arg(short, long)]
         message: String,
     },
     Log,
+    Rm {
+        #[arg(long)]
+        cached: bool,
+        files: Vec<String>,
+    },
     Start,
     Status,
 }
@@ -34,9 +40,10 @@ fn main() {
     let result = match cli.command {
         Commands::Add { files } => commands::add::run(&files),
         Commands::Commit { message } => commands::commit::run(&message),
+        Commands::Log => commands::log::run(),
+        Commands::Rm { cached, files } => commands::rm::run(&files, cached),
         Commands::Start => commands::start::run(),
         Commands::Status => commands::status::run(),
-        Commands::Log => commands::log::run(),
     };
 
     if let Err(err) = result {
