@@ -46,14 +46,18 @@ pub fn object_path(objects_dir: &Path, hash_hex: &str) -> Result<PathBuf, String
     Ok(objects_dir.join(dir_name).join(file_name))
 }
 
+/// Computes the 20-byte Git SHA-1 hash of an object strictly in memory (does not write to disk).
+pub fn hash_object(obj_type: ObjectType, content: &[u8]) -> [u8; 20] {
+    let mut hasher = Sha1::new();
+    hasher.update(format!("{} {}\0", obj_type.as_str(), content.len()).as_bytes());
+    hasher.update(content);
+    hasher.finalize().into()
+}
+
 /// Prepends `<type> <len>\0`, hashes with SHA-1, zlib-compresses, and writes to `.pit/objects/`.
 /// Returns the raw 20-byte SHA-1 hash.
 pub fn write_object(objects_dir: &Path, obj_type: ObjectType, content: &[u8],) -> Result<[u8; 20], String> {
-    // Build "<type> <len>\0<content>"
-    let mut store = format!("{} {}\0", obj_type.as_str(), content.len()).into_bytes();
-    store.extend_from_slice(content);
-
-    let hash_bytes: [u8; 20] = Sha1::digest(&store).into();
+    let hash_bytes: [u8; 20] = hash_object(obj_type, content);
     let hash_hex = hex::encode(hash_bytes);
     let obj_path = object_path(objects_dir, &hash_hex)?;
 
@@ -64,9 +68,10 @@ pub fn write_object(objects_dir: &Path, obj_type: ObjectType, content: &[u8],) -
                 .map_err(|e| format!("Failed to create object dir: {e}"))?;
         }
 
+        let header = format!("{} {}\0", obj_type.as_str(), content.len());
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
         encoder
-            .write_all(&store)
+            .write_all(header.as_bytes())
             .map_err(|e| format!("Failed to compress object: {e}"))?;
         let compressed = encoder
             .finish()

@@ -22,6 +22,8 @@ use std::fs;
 use std::path::Path;
 use sha1::{Sha1, Digest};
 
+use crate::core::objects::{ObjectType, hash_object};
+
 #[derive(Debug, Clone)]
 pub struct IndexEntry {
     // Filesystem metadata
@@ -51,6 +53,17 @@ pub struct Index {
     pub entries: Vec<IndexEntry>,
 }
 
+/// Returns the Git file mode (`120000` symlink, `100755` exec, `100644` regular file).
+pub fn file_mode(meta: &fs::Metadata) -> u32 {
+    if meta.file_type().is_symlink() {
+        0o120000
+    } else if meta.mode() & 0o111 != 0 {
+        0o100755
+    } else {
+        0o100644
+    }
+}
+
 // Build an Entry from Disk
 // Read files metadata, normalize the path to repo-relative with / separators
 // and packs mode and flags
@@ -62,15 +75,7 @@ impl IndexEntry {
 
         let path = crate::core::fs::normalize_path(file_path);
         
-        let mode = if meta.file_type().is_symlink() {
-            0o120000
-        }
-        else if meta.mode() & 0o111 != 0 {
-            0o100755
-        }
-        else {
-            0o100644
-        };
+        let mode = file_mode(&meta);
 
         let flags = path.len().min(0x0FFF) as u16;
 
@@ -93,6 +98,27 @@ impl IndexEntry {
 
     pub fn stage(&self) -> u16 {
         (self.flags >> 12) & 0b11
+    }
+
+    pub fn matches_disk(&self, path: &Path) -> Result<bool, String> {
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| format!("Failed to stat '{}': {e}", path.display()))?;
+        let disk_mode = file_mode(&meta);
+
+        // Fast path: if size, mode and mtime match skip hashing
+        if meta.size() as u32 == self.file_size
+            && disk_mode == self.mode
+            && meta.mtime() as u32 == self.mtime_sec
+            && meta.mtime_nsec() as u32 == self.mtime_nsec
+        {
+                return Ok(true);
+        }
+
+        // Slow path: stat changed, verify actual blob hash and mode
+        let content = fs::read(path)
+            .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
+        let disk_sha1 = hash_object(ObjectType::Blob, &content);
+        Ok(disk_sha1 == self.sha1 && disk_mode == self.mode)
     }
 }
 

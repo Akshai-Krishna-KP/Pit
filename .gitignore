@@ -1,5 +1,6 @@
 .vscode
 
 # Added by cargo
-
+.pit
+.pit/*
 /target
