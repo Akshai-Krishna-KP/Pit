@@ -15,6 +15,8 @@
 // Always sorted by raw path bytes
 // Never duplicate the same (path, stage) pair
 
+// Most important Part. Handle with care.
+
 use std::os::unix::fs::MetadataExt;
 use std::fs;
 use std::path::Path;
@@ -31,7 +33,7 @@ pub struct IndexEntry {
     pub mtime_nsec: u32,
     pub dev: u32,
     pub ino: u32,
-    pub mode: u32,  // 0o100644 (file), 0o199755 (exec), 0o120000 (symlink)
+    pub mode: u32,  // 0o100644 (file), 0o100755 (exec), 0o120000 (symlink)
     pub uid: u32,
     pub gid: u32,
     pub file_size: u32,
@@ -39,7 +41,7 @@ pub struct IndexEntry {
     // Object Identity
     pub sha1: [u8; 20],
 
-    // Flags & Paht
+    // Flags & Path
     pub flags: u16,
     pub path: String,
 }
@@ -58,11 +60,7 @@ impl IndexEntry {
         let meta = fs::symlink_metadata(file_path)
             .map_err(|e| format!("Failed to stat '{}': {e}", file_path.display()))?;
 
-        let path = file_path
-            .strip_prefix(".")
-            .unwrap_or(file_path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let path = crate::core::fs::normalize_path(file_path);
         
         let mode = if meta.file_type().is_symlink() {
             0o120000

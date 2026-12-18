@@ -8,6 +8,7 @@ struct Cli {
 }
 
 // Derive macro from clap module, that convert all the enum into cli commands
+// To add new command write it in enum Commands with parameter
 #[derive(Subcommand)]
 enum Commands {
     Add {
@@ -17,6 +18,7 @@ enum Commands {
         message: String,
     },
     Start,
+    Status,
 }
 
 fn main() {
@@ -26,6 +28,7 @@ fn main() {
         Commands::Add { files } => commands::add::run(&files),
         Commands::Commit { message } => commands::commit::run(&message),
         Commands::Start => commands::start::run(),
+        Commands::Status => commands::status::run(),
     };
 
     if let Err(err) = result {

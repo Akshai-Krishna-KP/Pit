@@ -1,39 +1,11 @@
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::collections::BTreeSet;
 
 use crate::core::index::{Index, IndexEntry};
 use crate::core::objects::{write_object, ObjectType};
-
-/// Recursively collect all file paths under `path`, skipping `.pit`
-fn collect_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    if !path.exists() {
-        return Err(format!("File '{}' does not exist", path.display()));
-    }
-
-    if path.is_file() {
-        out.push(path.to_path_buf());
-        return Ok(());
-    }
-
-    if path.is_dir() {
-        if let Some(name) = path.file_name() {
-            if name == ".pit" {
-                return Ok(());
-            }
-        }
-
-        let entries = fs::read_dir(path)
-            .map_err(|e| format!("Failed to read dir '{}': {e}", path.display()))?;
-
-        for entry in entries {
-            let entry = entry.map_err(|e| format!("Failed to read dir entry: {e}"))?;
-            collect_files(&entry.path(), out)?;
-        }
-    }
-
-    Ok(())
-}
+use crate::core::fs::collect_files;
 
 // Add command should read the content in the files
 // and wrap the content in a blob with header
@@ -45,7 +17,7 @@ pub fn run(files: &Vec<String>) -> Result<(), String> {
     let object_dir = Path::new(".pit").join("objects");
 
     // Expand any directories into individual file paths
-    let mut file_paths = Vec::new();
+    let mut file_paths = BTreeSet::new();
     for file in files {
         collect_files(Path::new(file), &mut file_paths)?;
     }

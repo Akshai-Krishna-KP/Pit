@@ -1,2 +1,6 @@
 pub mod index;
 pub mod objects;
+pub mod refs;
+pub mod tree;
+pub mod fs;
+pub mod config;

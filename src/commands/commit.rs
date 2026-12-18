@@ -5,6 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::core::index::Index;
 use crate::core::objects::{write_object, ObjectType};
+use crate::core::refs::resolve_head;
+use crate::core::config::{read_author};
 
 enum TreeNode {
     Blob {mode: u32, sha1: [u8; 20]},
@@ -81,88 +83,6 @@ fn write_tree(
     }
 
     write_object(objects_dir, ObjectType::Tree, &body)
-}
-
-/// Reads `.pit/HEAD`, returning `(optional_ref_path, optional_parent_commit_hex)`.
-fn resolve_head(pit_dir: &Path) -> Result<(Option<String>, Option<String>), String> {
-    let head_path = pit_dir.join("HEAD");
-    let head = fs::read_to_string(&head_path)
-        .map_err(|e| format!("Failed to read .pit/HEAD: {e}"))?;
-    let head = head.trim();
-
-    if let Some(ref_rel) = head.strip_prefix("ref: ") {
-        let ref_path = pit_dir.join(ref_rel);
-        let parent = if ref_path.exists() {
-            let hash = fs::read_to_string(&ref_path)
-                .map_err(|e| format!("Failed to read ref '{ref_rel}': {e}"))?;
-            let hash = hash.trim().to_string();
-            if hash.is_empty() { None } else { Some(hash) }
-        } else {
-            None
-        };
-        Ok((Some(ref_rel.to_string()), parent))
-    } else if head.len() == 40 {
-        // Detached HEAD pointing straight at a commit hash
-        Ok((None, Some(head.to_string())))
-    } else {
-        Err(format!("Invalid .pit/HEAD content: '{head}'"))
-    }
-}
-
-/// Resolves `user.name` and `user.email` with Git's exact precedence:
-/// 1. Environment variable (`GIT_AUTHOR_NAME` / `GIT_AUTHOR_EMAIL`)
-/// 2. Local config (`.pit/config`)
-/// 3. Global config (`~/.gitconfig`)
-fn read_author(pit_dir: &Path) -> Result<(String, String), String> {
-    let local = pit_dir.join("config");
-    let global = std::env::var("HOME")
-        .ok()
-        .map(|home| Path::new(&home).join(".pitconfig"));
-
-    let lookup = |env_key: &str, cfg_key: &str| {
-        std::env::var(env_key)
-            .ok()
-            .filter(|v| !v.is_empty())
-            .or_else(|| read_config_value(&local, "user", cfg_key))
-            .or_else(|| {
-                global
-                    .as_deref()
-                    .and_then(|p| read_config_value(p, "user", cfg_key))
-            })
-    };
-
-    let name = lookup("PIT_AUTHOR_NAME", "name")
-        .ok_or("Missing author name (set PIT_AUTHOR_NAME or user.name in config)")?;
-    let email = lookup("PIT_AUTHOR_EMAIL", "email")
-        .ok_or("Missing author email (set PIT_AUTHOR_EMAIL or user.email in config)")?;
-
-    Ok((name, email))
-}
-
-/// Reads a key from an INI-style Git config file, e.g. section = "user", key = "name".
-fn read_config_value(path: &Path, section: &str, key: &str) -> Option<String> {
-    let content = fs::read_to_string(path).ok()?;
-    let target_header = format!("[{section}]");
-    let mut in_section = false;
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_section = trimmed == target_header;
-            continue;
-        }
-        if in_section {
-            if let Some((k, v)) = trimmed.split_once('=') {
-                if k.trim() == key {
-                    return Some(v.trim().to_string());
-                }
-            }
-        }
-    }
-    None
 }
 
 // Read staging area (.pit/index)
