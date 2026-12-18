@@ -24,6 +24,12 @@ enum Commands {
 fn main() {
     let cli = Cli::parse();
 
+    // Enforce guardrail to make sure there is always .pit directory
+    if !matches!(cli.command, Commands::Start) && !std::path::Path::new(".pit").is_dir() {
+        eprintln!("Error: not a pit repository (run `pit start` first)");
+        std::process::exit(1);
+    }
+
     let result = match cli.command {
         Commands::Add { files } => commands::add::run(&files),
         Commands::Commit { message } => commands::commit::run(&message),
