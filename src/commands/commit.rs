@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::RepoPaths;
 use crate::core::index::Index;
 use crate::core::objects::{write_object, ObjectType};
 use crate::core::refs::resolve_head;
@@ -100,12 +101,10 @@ fn write_tree(
 //      Your commit message
 // Write the new commit's hash_hex into wherever HEAD is pointed at.
 pub fn run(message: &str) -> Result<(), String> {
-    let pit_dir = Path::new(".pit");
-    let objects_dir = pit_dir.join("objects");
-    let index_path = pit_dir.join("index");
+    let repo = RepoPaths::open();
 
     // Load staging are
-    let index = Index::load(&index_path)?;
+    let index = Index::load(&repo.index_file)?;
     if index.entries.is_empty() {
         return Err("Nothign to commit (empty index)".to_string());
     }
@@ -121,14 +120,14 @@ pub fn run(message: &str) -> Result<(), String> {
     }
 
     // Write tree objects bottom-up
-    let root_tree_sha1 = write_tree(&objects_dir, &root)?;
+    let root_tree_sha1 = write_tree(&repo.objects_dir, &root)?;
     let root_tree_hex = hex::encode(root_tree_sha1);
 
     // Resolve HEAD and optional parent commit
-    let (head_ref, parent_hash) = resolve_head(pit_dir)?;
+    let (head_ref, parent_hash) = resolve_head(&repo.pit_dir)?;
 
     // Gather auther + UNIX timestamp
-    let (name, email) = read_author(pit_dir)?;
+    let (name, email) = read_author(&repo.pit_dir)?;
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| format!("System clock error: {e}"))?
@@ -148,13 +147,13 @@ pub fn run(message: &str) -> Result<(), String> {
         body.push('\n');
     }
 
-    let commit_sha1 = write_object(&objects_dir, ObjectType::Commit, body.as_bytes())?;
+    let commit_sha1 = write_object(&repo.objects_dir, ObjectType::Commit, body.as_bytes())?;
     let commit_hex = hex::encode(commit_sha1);
 
     // Advance the branch ref (or detached HEAD)
     match head_ref {
         Some(ref_rel) => {
-            let ref_path = pit_dir.join(&ref_rel);
+            let ref_path = &repo.pit_dir.join(&ref_rel);
             if let Some(parent_dir) = ref_path.parent() {
                 fs::create_dir_all(parent_dir)
                     .map_err(|e| format!("Failed to create ref dir: {e}"))?;
@@ -164,7 +163,7 @@ pub fn run(message: &str) -> Result<(), String> {
             println!("[{ref_rel} {short}] {message}", short = &commit_hex[..7]);
         }
         None => {
-            fs::write(pit_dir.join("HEAD"), format!("{commit_hex}\n"))
+            fs::write(&repo.pit_dir.join("HEAD"), format!("{commit_hex}\n"))
                 .map_err(|e| format!("Failed to update .pit/HEAD: {e}"))?;
             println!("[detached HEAD {short}] {message}", short = &commit_hex[..7]);
         }

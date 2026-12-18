@@ -73,6 +73,9 @@ pub fn write_object(objects_dir: &Path, obj_type: ObjectType, content: &[u8],) -
         encoder
             .write_all(header.as_bytes())
             .map_err(|e| format!("Failed to compress object: {e}"))?;
+        encoder
+            .write_all(content)
+            .map_err(|e| format!("Failed to compress object: {e}"))?;
         let compressed = encoder
             .finish()
             .map_err(|e| format!("Failed to finish compression: {e}"))?;

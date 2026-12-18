@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use crate::core::index::{Index, IndexEntry};
 use crate::core::objects::{write_object, ObjectType};
 use crate::core::fs::collect_files;
+use crate::RepoPaths;
 
 // Add command should read the content in the files
 // and wrap the content in a blob with header
@@ -14,7 +15,7 @@ use crate::core::fs::collect_files;
 // save to .pit/objects/
 // update the .pit/index (staging area)
 pub fn run(files: &Vec<String>) -> Result<(), String> {
-    let object_dir = Path::new(".pit").join("objects");
+    let repo = RepoPaths::open();
 
     // Expand any directories into individual file paths
     let mut file_paths = BTreeSet::new();
@@ -32,7 +33,7 @@ pub fn run(files: &Vec<String>) -> Result<(), String> {
             .map_err(|e| format!("Failed to  read '{}': {e}",  file_path.display()))?;
 
         // Build, hash, compress, and write blob object
-        let hash_bytes = write_object(&object_dir, ObjectType::Blob, &content)?;
+        let hash_bytes = write_object(&repo.objects_dir, ObjectType::Blob, &content)?;
         let hash_hex = hex::encode(hash_bytes);
 
         // Update the index File

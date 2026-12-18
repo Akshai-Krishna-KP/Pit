@@ -17,6 +17,7 @@ enum Commands {
     Commit {
         message: String,
     },
+    Log,
     Start,
     Status,
 }
@@ -35,6 +36,7 @@ fn main() {
         Commands::Commit { message } => commands::commit::run(&message),
         Commands::Start => commands::start::run(),
         Commands::Status => commands::status::run(),
+        Commands::Log => commands::log::run(),
     };
 
     if let Err(err) = result {
