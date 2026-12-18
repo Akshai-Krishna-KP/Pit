@@ -45,6 +45,7 @@ fn write_tree(
     nodes: &BTreeMap<String, TreeNode>,
 ) -> Result<[u8; 20], String> {
     // Git sorts tree entries as if directory names had a trailing '/'
+    // This is strictly for compatibility with Git
     let mut sorted: Vec<(&String, &TreeNode)> = nodes.iter().collect();
     sorted.sort_by(|(name_a, node_a), (name_b, node_b)| {
         let key_a = match node_a {
@@ -62,12 +63,15 @@ fn write_tree(
 
     for (name, node) in sorted {
         match node {
+            // File
             TreeNode::Blob { mode, sha1 } => {
                 // Format mode in octal with NO leading zero (e.g. "100644", "100755")
                 body.extend_from_slice(format!("{mode:o} {name}\0").as_bytes());
                 body.extend_from_slice(sha1);
             }
+            // Subfolder
             TreeNode::Dir(children) => {
+                // Call recursively to get to the child's hash
                 let child_sha1 = write_tree(objects_dir, children)?;
                 // Git tree mode for directories is always "40000" (no leading zero)
                 body.extend_from_slice(format!("40000 {name}\0").as_bytes());
@@ -113,7 +117,7 @@ fn read_author(pit_dir: &Path) -> Result<(String, String), String> {
     let local = pit_dir.join("config");
     let global = std::env::var("HOME")
         .ok()
-        .map(|home| Path::new(&home).join(".gitconfig"));
+        .map(|home| Path::new(&home).join(".pitconfig"));
 
     let lookup = |env_key: &str, cfg_key: &str| {
         std::env::var(env_key)
@@ -127,10 +131,10 @@ fn read_author(pit_dir: &Path) -> Result<(String, String), String> {
             })
     };
 
-    let name = lookup("GIT_AUTHOR_NAME", "name")
-        .ok_or("Missing author name (set GIT_AUTHOR_NAME or user.name in config)")?;
-    let email = lookup("GIT_AUTHOR_EMAIL", "email")
-        .ok_or("Missing author email (set GIT_AUTHOR_EMAIL or user.email in config)")?;
+    let name = lookup("PIT_AUTHOR_NAME", "name")
+        .ok_or("Missing author name (set PIT_AUTHOR_NAME or user.name in config)")?;
+    let email = lookup("PIT_AUTHOR_EMAIL", "email")
+        .ok_or("Missing author email (set PIT_AUTHOR_EMAIL or user.email in config)")?;
 
     Ok((name, email))
 }
@@ -186,7 +190,7 @@ pub fn run(message: &str) -> Result<(), String> {
         return Err("Nothign to commit (empty index)".to_string());
     }
 
-    // Build nested trr map from stages entries
+    // Build nested tree map from stages entries
     let mut root = BTreeMap::new();
     for entry in &index.entries {
         if entry.stage() != 0 {
