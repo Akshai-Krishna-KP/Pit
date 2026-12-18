@@ -18,27 +18,21 @@
 
 ## 🧰 Available Commands
 
-| Git Equivalent | PIT Command  | Description                              |
-|----------------|--------------|------------------------------------------|
-| `init`         | `start`      | Initialize a new PIT repository          |
-| `add`          | `add`        | Stage changes for the next commit        |
-| `commit`       | `commit`     | Commit staged changes                    |
-| `status`       | `status`     | Show the current repo status             |
-| `log`          | `log`        | View the history of commits              |
-| `branch`       | `branch`     | Create or list branches                  |
-| `checkout`     | `checkout`   | Switch branches or restore files         |
-| `merge`        | `merge`      | Merge another branch into the current one|
-| `rebase`       | `rebase`     | Reapply commits on top of another branch |
-| `push`         | `push`       | Push local changes to a remote           |
-| `pull`         | `pull`       | Fetch and integrate with a remote branch |
-| `clone`        | `clone`      | Copy an existing repository              |
-| `config`       | `config`     | Set configuration options                |
-
----
-
-## 🤝 Contribute
-
-Detailed instructions for contributing to the project can be found in the [docs/contribute.md](docs/contribute.md) file. If you’re interested in adding features, fixing bugs, or improving documentation, please refer there to get started.
+| PIT Command  | Description                              |
+|--------------|------------------------------------------|
+| `start`      | Initialize a new PIT repository          |
+| `add`        | Stage changes for the next commit        |
+| `commit`     | Commit staged changes                    |
+| `status`     | Show the current repo status             |
+| `log`        | View the history of commits              |
+| `branch`     | Create or list branches                  |
+| `checkout`   | Switch branches or restore files         |
+| `merge`      | Merge another branch into the current one|
+| `rebase`     | Reapply commits on top of another branch |
+| `push`       | Push local changes to a remote           |
+| `pull`       | Fetch and integrate with a remote branch |
+| `clone`      | Copy an existing repository              |
+| `config`     | Set configuration options                |
 
 ---
 
@@ -47,3 +41,5 @@ Detailed instructions for contributing to the project can be found in the [docs/
 The ongoing development progress, upcoming features, and pending tasks are tracked in the [docs/progress.md](docs/progress.md) file. Check it regularly to stay updated with the latest roadmap and status.
 
 ## Installation Guide
+
+Coming Soon..
