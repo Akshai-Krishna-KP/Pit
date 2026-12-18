@@ -8,6 +8,7 @@ use crate::core::index::Index;
 use crate::core::objects::{write_object, ObjectType};
 use crate::core::refs::resolve_head;
 use crate::core::config::{read_author};
+use crate::core::tree::read_commit_tree;
 
 enum TreeNode {
     Blob {mode: u32, sha1: [u8; 20]},
@@ -125,6 +126,14 @@ pub fn run(message: &str) -> Result<(), String> {
 
     // Resolve HEAD and optional parent commit
     let (head_ref, parent_hash) = resolve_head(&repo.pit_dir)?;
+
+    // Prevent empty commits (same tree as parent commit)
+    if let Some(parent) = &parent_hash {
+        let parent_tree = read_commit_tree(&repo.objects_dir, parent)?;
+        if parent_tree == root_tree_hex {
+            return Err("nothing to commit, working tree clean".to_string());
+        }
+    }
 
     // Gather auther + UNIX timestamp
     let (name, email) = read_author(&repo.pit_dir)?;
