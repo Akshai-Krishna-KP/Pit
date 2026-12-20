@@ -14,6 +14,11 @@ enum Commands {
     Add {
         files: Vec<String>,
     },
+    Branch {
+        #[arg(short='d', long)]
+        delete: bool,
+        name: Option<String>,
+    },
     Commit {
         #[arg(short, long)]
         message: String,
@@ -44,6 +49,7 @@ fn main() {
         Commands::Rm { cached, files } => commands::rm::run(&files, cached),
         Commands::Start => commands::start::run(),
         Commands::Status => commands::status::run(),
+        Commands::Branch { delete, name } => commands::branch::run(name.as_deref(), delete),
     };
 
     if let Err(err) = result {
