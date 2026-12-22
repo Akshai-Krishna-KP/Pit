@@ -1,21 +1,47 @@
-use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 
 use crate::RepoPaths;
+use crate::core::tree::load_tree_map;
 use crate::core::index::{Index, IndexEntry};
 use crate::core::objects::{read_object, ObjectType};
-use crate::core::tree::{flatten_tree, read_commit_tree};
+
+/// Writes raw bytes to `path` (creating parent dirs) and sets Unix permissions (`0o755` / `0o644`).
+pub fn write_bytes(path: &Path, content: &[u8], mode: u32) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+        }
+    }
+    fs::write(path, content)
+        .map_err(|e| format!("Failed to write '{}': {e}", path.display()))?;
+
+    let perm = if mode == 0o100755 { 0o755 } else { 0o644 };
+    fs::set_permissions(path, fs::Permissions::from_mode(perm))
+        .map_err(|e| format!("Failed to set permissions on '{}': {e}", path.display()))?;
+
+    Ok(())
+}
+
+/// Reads a blob object from `.pit/objects/` and writes it to `path`.
+pub fn write_blob(objects_dir: &Path, path: &Path, mode: u32, sha1: [u8; 20]) -> Result<(), String> {
+    let (obj_type, content) = read_object(objects_dir, &hex::encode(sha1))?;
+    if obj_type != ObjectType::Blob {
+        return Err(format!("Expected blob object for '{}'", path.display()));
+    }
+    write_bytes(path, &content, mode)
+}
 
 /// Deletes empty parent directories left behind after removing a file (stops at repo root).
-fn remove_empty_parents(path: &Path) {
+pub fn remove_empty_parents(path: &Path) {
     let mut current = path.parent();
     while let Some(dir) = current {
         if dir.as_os_str().is_empty() || dir == Path::new(".") {
             break;
         }
-        // `remove_dir` only succeeds when the directory is empty
         if fs::remove_dir(dir).is_err() {
             break;
         }
@@ -30,16 +56,8 @@ pub fn checkout_commit(
     current_commit: Option<&str>,
     target_commit: &str,
 ) -> Result<(), String> {
-    // 1. Load current HEAD tree, target tree, and index
-    let mut current_files: BTreeMap<String, (u32, [u8; 20])> = BTreeMap::new();
-    if let Some(cur_hex) = current_commit {
-        let tree_hex = read_commit_tree(&repo.objects_dir, cur_hex)?;
-        flatten_tree(&repo.objects_dir, &tree_hex, "", &mut current_files)?;
-    }
-
-    let target_tree_hex = read_commit_tree(&repo.objects_dir, target_commit)?;
-    let mut target_files: BTreeMap<String, (u32, [u8; 20])> = BTreeMap::new();
-    flatten_tree(&repo.objects_dir, &target_tree_hex, "", &mut target_files)?;
+    let current_files = load_tree_map(&repo.objects_dir, current_commit)?;
+    let target_files = load_tree_map(&repo.objects_dir, Some(target_commit))?;
 
     let index = Index::load(&repo.index_file)?;
     let index_map: BTreeMap<&str, &IndexEntry> = index
@@ -49,40 +67,35 @@ pub fn checkout_commit(
         .map(|e| (e.path.as_str(), e))
         .collect();
 
-    // 2. Safety check: abort if switching would overwrite/delete uncommitted or untracked files
+    // Safety check: block overwriting staged/unstaged/untracked files
     for (path, cur_val) in &current_files {
-        let target_val = target_files.get(path);
-        if target_val == Some(cur_val) {
-            continue; // File is identical in both commits
+        if target_files.get(path) == Some(cur_val) {
+            continue;
         }
-
         if let Some(entry) = index_map.get(path.as_str()) {
-            // Block staged modifications
             if &(entry.mode, entry.sha1) != cur_val {
                 return Err(format!(
-                    "Your staged changes to '{path}' would be overwritten by switch. Commit or unstage them first."
+                    "Your staged changes to '{path}' would be overwritten. Commit or unstage them first."
                 ));
             }
-            // Block unstaged modifications
             let disk_path = Path::new(path);
             if disk_path.exists() && !entry.matches_disk(disk_path)? {
                 return Err(format!(
-                    "Your local changes to '{path}' would be overwritten by switch. Commit or discard them first."
+                    "Your local changes to '{path}' would be overwritten. Commit or discard them first."
                 ));
             }
         }
     }
 
     for path in target_files.keys() {
-        let is_tracked = index_map.contains_key(path.as_str());
-        if !is_tracked && Path::new(path).exists() {
+        if !index_map.contains_key(path.as_str()) && Path::new(path).exists() {
             return Err(format!(
-                "Untracked working tree file '{path}' would be overwritten by switch. Move or remove it first."
+                "Untracked working tree file '{path}' would be overwritten. Move or remove it first."
             ));
         }
     }
 
-    // 3. Remove files present in current commit but gone in target commit
+    // Remove deleted files and empty folders
     for path in current_files.keys() {
         if !target_files.contains_key(path) {
             let disk_path = Path::new(path);
@@ -94,39 +107,19 @@ pub fn checkout_commit(
         }
     }
 
-    // 4. Write new/changed files from target commit
+    // Write new/changed blobs
     for (path, &(mode, sha1)) in &target_files {
         let disk_path = Path::new(path);
-        let unchanged = current_files.get(path) == Some(&(mode, sha1)) && disk_path.exists();
-        if unchanged {
+        if current_files.get(path) == Some(&(mode, sha1)) && disk_path.exists() {
             continue;
         }
-
-        let (obj_type, content) = read_object(&repo.objects_dir, &hex::encode(sha1))?;
-        if obj_type != ObjectType::Blob {
-            return Err(format!("Expected blob object for '{path}'"));
-        }
-
-        if let Some(parent) = disk_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
-            }
-        }
-
-        fs::write(disk_path, &content)
-            .map_err(|e| format!("Failed to write '{path}': {e}"))?;
-
-        let perm = if mode == 0o100755 { 0o755 } else { 0o644 };
-        fs::set_permissions(disk_path, fs::Permissions::from_mode(perm))
-            .map_err(|e| format!("Failed to set permissions on '{path}': {e}"))?;
+        write_blob(&repo.objects_dir, disk_path, mode, sha1)?;
     }
 
-    // 5. Rebuild .pit/index to match target_files
+    // Rebuild .pit/index to match target_files
     let mut new_index = Index::default();
     for (path, &(_, sha1)) in &target_files {
-        let entry = IndexEntry::from_file(Path::new(path), sha1)?;
-        new_index.upsert(entry);
+        new_index.upsert(IndexEntry::from_file(Path::new(path), sha1)?);
     }
     new_index.save(&repo.index_file)?;
 

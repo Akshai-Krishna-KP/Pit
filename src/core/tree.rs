@@ -3,6 +3,11 @@ use std::collections::BTreeMap;
 
 use crate::core::objects::{read_object, write_object, ObjectType};
 
+pub enum TreeNode {
+    Blob {mode: u32, sha1: [u8; 20]},
+    Dir(BTreeMap<String, TreeNode>),
+}
+
 /// Extracts the root tree 40-char hex hash from a commit object.
 pub fn read_commit_tree(objects_dir: &Path, commit_hex: &str) -> Result<String, String> {
     let (obj_type, body) = read_object(objects_dir, commit_hex)?;
@@ -83,10 +88,6 @@ pub fn flatten_tree(
     Ok(())
 }
 
-pub enum TreeNode {
-    Blob {mode: u32, sha1: [u8; 20]},
-    Dir(BTreeMap<String, TreeNode>),
-}
 
 /// Inserts a staged file path (e.g. `src/commands/add.rs`) into the nested tree map.
 pub fn insert_path(
@@ -113,8 +114,6 @@ pub fn insert_path(
         TreeNode::Blob { .. } => Err(format!("Path conflict at '{first}' (file vs directory)")),
     }
 }
-
-
 
 /// Recursively writes tree objects bottom-up and returns the 20-byte hash of this tree.
 pub fn write_tree(
@@ -158,4 +157,30 @@ pub fn write_tree(
     }
 
     write_object(objects_dir, ObjectType::Tree, &body)
+}
+
+/// Builds and writes all tree objects from a flat `path -> (mode, sha1)` map.
+pub fn write_tree_from_map(
+    objects_dir: &Path,
+    map: &BTreeMap<String, (u32, [u8; 20])>,
+) -> Result<[u8; 20], String> {
+    let mut root = BTreeMap::new();
+    for (path, &(mode, sha1)) in map {
+        let parts: Vec<&str> = path.split('/').collect();
+        insert_path(&mut root, &parts, mode, sha1)?;
+    }
+    write_tree(objects_dir, &root)
+}
+
+/// Reads a commit's flattened tree into `path -> (mode, sha1)` (empty map if `None`).
+pub fn load_tree_map(
+    objects_dir: &Path,
+    commit_hex: Option<&str>,
+) -> Result<BTreeMap<String, (u32, [u8; 20])>, String> {
+    let mut map = BTreeMap::new();
+    if let Some(hex) = commit_hex {
+        let tree_hex = read_commit_tree(objects_dir, hex)?;
+        flatten_tree(objects_dir, &tree_hex, "", &mut map)?;
+    }
+    Ok(map)
 }

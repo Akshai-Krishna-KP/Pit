@@ -9,3 +9,4 @@ pub mod config;
 pub mod switch;
 pub mod restore;
 pub mod merge;
+pub mod rebase;
