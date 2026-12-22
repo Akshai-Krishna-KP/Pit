@@ -19,6 +19,12 @@ enum Commands {
         delete: bool,
         name: Option<String>,
     },
+    Config {
+        #[arg(long)]
+        global: bool,
+        key: String,
+        value: Option<String>,
+    },
     Commit {
         #[arg(short, long)]
         message: String,
@@ -50,6 +56,7 @@ fn main() {
         Commands::Start => commands::start::run(),
         Commands::Status => commands::status::run(),
         Commands::Branch { delete, name } => commands::branch::run(name.as_deref(), delete),
+        Commands::Config { global, key, value } => commands::config::run(&key, value.as_deref(), global),
     };
 
     if let Err(err) = result {
