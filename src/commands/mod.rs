@@ -8,3 +8,4 @@ pub mod branch;
 pub mod config;
 pub mod switch;
 pub mod restore;
+pub mod merge;

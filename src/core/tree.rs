@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::collections::BTreeMap;
 
-use crate::core::objects::{read_object, ObjectType};
+use crate::core::objects::{read_object, write_object, ObjectType};
 
 /// Extracts the root tree 40-char hex hash from a commit object.
 pub fn read_commit_tree(objects_dir: &Path, commit_hex: &str) -> Result<String, String> {
@@ -81,4 +81,81 @@ pub fn flatten_tree(
     }
 
     Ok(())
+}
+
+pub enum TreeNode {
+    Blob {mode: u32, sha1: [u8; 20]},
+    Dir(BTreeMap<String, TreeNode>),
+}
+
+/// Inserts a staged file path (e.g. `src/commands/add.rs`) into the nested tree map.
+pub fn insert_path(
+    dir: &mut BTreeMap<String, TreeNode>,
+    parts: &[&str],
+    mode: u32,
+    sha1: [u8; 20],
+) -> Result<(), String> {
+    let Some((first, rest)) = parts.split_first() else {
+        return Ok(());
+    };
+
+    if rest.is_empty() {
+        dir.insert(first.to_string(), TreeNode::Blob { mode, sha1 });
+        return Ok(());
+    }
+
+    let entry = dir
+        .entry(first.to_string())
+        .or_insert_with(|| TreeNode::Dir(BTreeMap::new()));
+
+    match entry {
+        TreeNode::Dir(children) => insert_path(children, rest, mode, sha1),
+        TreeNode::Blob { .. } => Err(format!("Path conflict at '{first}' (file vs directory)")),
+    }
+}
+
+
+
+/// Recursively writes tree objects bottom-up and returns the 20-byte hash of this tree.
+pub fn write_tree(
+    objects_dir: &Path,
+    nodes: &BTreeMap<String, TreeNode>,
+) -> Result<[u8; 20], String> {
+    // Git sorts tree entries as if directory names had a trailing '/'
+    // This is strictly for compatibility with Git
+    let mut sorted: Vec<(&String, &TreeNode)> = nodes.iter().collect();
+    sorted.sort_by(|(name_a, node_a), (name_b, node_b)| {
+        let key_a = match node_a {
+            TreeNode::Dir(_) => format!("{name_a}/"),
+            TreeNode::Blob { .. } => (*name_a).clone(),
+        };
+        let key_b = match node_b {
+            TreeNode::Dir(_) => format!("{name_b}/"),
+            TreeNode::Blob { .. } => (*name_b).clone(),
+        };
+        key_a.as_bytes().cmp(key_b.as_bytes())
+    });
+
+    let mut body = Vec::new();
+
+    for (name, node) in sorted {
+        match node {
+            // File
+            TreeNode::Blob { mode, sha1 } => {
+                // Format mode in octal with NO leading zero (e.g. "100644", "100755")
+                body.extend_from_slice(format!("{mode:o} {name}\0").as_bytes());
+                body.extend_from_slice(sha1);
+            }
+            // Subfolder
+            TreeNode::Dir(children) => {
+                // Call recursively to get to the child's hash
+                let child_sha1 = write_tree(objects_dir, children)?;
+                // Git tree mode for directories is always "40000" (no leading zero)
+                body.extend_from_slice(format!("40000 {name}\0").as_bytes());
+                body.extend_from_slice(&child_sha1);
+            }
+        }
+    }
+
+    write_object(objects_dir, ObjectType::Tree, &body)
 }
