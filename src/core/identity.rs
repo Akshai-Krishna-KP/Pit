@@ -1,9 +1,11 @@
+//! Choose an author name and email, then format the identity stored in commits and tags.
+
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::core::config::effective_config_value;
 
-/// Formats an identity with the current UTC timestamp for commits and tags.
+/// Add the current Unix time and UTC offset to the configured author identity.
 pub fn current_identity(pit_dir: &Path) -> Result<String, String> {
     let (name, email) = read_author(pit_dir)?;
     let timestamp = SystemTime::now()
@@ -13,12 +15,12 @@ pub fn current_identity(pit_dir: &Path) -> Result<String, String> {
     Ok(format!("{name} <{email}> {timestamp} +0000"))
 }
 
-/// Resolves `user.name` and `user.email` with PIT precedence:
-/// 1. Environment variable (`PIT_AUTHOR_NAME` / `PIT_AUTHOR_EMAIL`)
-/// 2. Local config (`.pit/config`)
-/// 3. Global config (`~/.pitconfig`)
+/// Look up name and email separately.
+/// A nonempty PIT_AUTHOR_* variable wins; otherwise try local settings, then global
+/// settings. Return an error if either part is missing.
 fn read_author(pit_dir: &Path) -> Result<(String, String), String> {
     let local = pit_dir.join("config");
+    // The two fields use the same precedence, but one may come from a different source.
     let lookup = |env_key: &str, cfg_key: &str| {
         std::env::var(env_key)
             .ok()

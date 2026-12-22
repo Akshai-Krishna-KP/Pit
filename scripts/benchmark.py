@@ -13,13 +13,15 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Compile the measurement helper into the ignored benchmark work directory.
-MEASUREMENT_SOURCE = r'''
-//! Linux command wall time, CPU time, and peak resident memory, without shell timing.
+
+MEASUREMENT_SOURCE = r'''//! Measure one Linux child command without including this helper’s startup time.
+
+
 use std::ffi::{OsString, c_int, c_long};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+/// Match the seconds and microseconds fields supplied by the Linux C API.
 #[repr(C)]
 #[derive(Default)]
 struct Timeval {
@@ -27,6 +29,7 @@ struct Timeval {
     microseconds: c_long,
 }
 
+/// Match Linux resource usage: CPU times, peak memory, and the remaining C fields.
 #[repr(C)]
 #[derive(Default)]
 struct Usage {
@@ -40,6 +43,7 @@ unsafe extern "C" {
     fn getrusage(who: c_int, usage: *mut Usage) -> c_int;
 }
 
+/// Run one command, wait for it, and print its elapsed time, CPU time, and peak memory.
 fn main() {
     assert!(
         cfg!(target_os = "linux"),
@@ -47,6 +51,7 @@ fn main() {
     );
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     assert!(!args.is_empty(), "Supply the command to measure.");
+    // Start just before spawning the command; waiting for it is included in elapsed time.
     let start = Instant::now();
     let status = Command::new(&args[0])
         .args(&args[1..])
@@ -55,9 +60,12 @@ fn main() {
         .expect("Cannot start measured command");
     let wall_ns = start.elapsed().as_nanos();
     let mut usage = Usage::default();
-    // Linux RUSAGE_CHILDREN (-1) reports the one completed command and its reaped children.
-    // Peak RSS is a per-process maximum, not the sum of simultaneous process RSS.
+
+
+    // SAFETY: Usage matches the Linux C layout and points to writable initialized memory.
+    // -1 selects completed children. Peak RSS is a per-process maximum, not a combined total.
     assert_eq!(unsafe { getrusage(-1, &mut usage) }, 0, "getrusage failed");
+    // Emit machine-readable results for the Python runner, including command failure.
     println!(
         "{{\"wall_ns\":{},\"user_us\":{},\"system_us\":{},\"peak_rss_kib\":{},\"exit_code\":{}}}",
         wall_ns,
@@ -85,6 +93,7 @@ OPERATIONS = {
 }
 
 
+# Use fixed test identities and remove inherited repository settings so both tools get the same setup.
 def environment():
     env = {key: value for key, value in os.environ.items() if not key.startswith(('GIT_', 'PIT_AUTHOR_'))}
     env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
@@ -94,18 +103,22 @@ def environment():
     return env
 
 
+# Disable automatic maintenance, signing, and hooks so unrelated work does not distort the timings.
 def git_command(*args):
     return ['git', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
             '-c', 'commit.gpgsign=false', '-c', f'core.hooksPath={os.devnull}',
             '-c', 'index.version=2', *args]
 
 
+# Put every hundred files in a shared folder to create a repeatable directory layout.
 def filename(index):
     return f'files/group_{index // 100:03d}/file_{index:05d}.txt'
 
 
+# Generate repeatable 4 KiB text with 64 lines.
+# Changing revision from 0 to 1 changes one header byte without changing the file size.
 def content(index, revision):
-    # Deterministic ASCII text: unique file data, 64 lines, exactly 4,096 bytes.
+
     data = bytearray(random.Random(index).randbytes(2048).hex().encode('ascii'))
     for position in range(63, 4096, 64):
         data[position] = 10
@@ -115,6 +128,7 @@ def content(index, revision):
     return bytes(data)
 
 
+# Run setup or validation outside the timer and raise an error if the command fails.
 def capture(args, cwd, env):
     result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True)
     if result.returncode:
@@ -122,6 +136,9 @@ def capture(args, cwd, env):
     return result.stdout
 
 
+# Build both the release binary and a small Linux measurement helper.
+# Run a warmup, then repeat identical Pit and Git workflows in temporary repositories.
+# Check results outside the timed commands and save raw samples plus median summaries.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--files', type=int, default=20_000)
@@ -136,6 +153,7 @@ def main():
     args.workdir = args.workdir.resolve()
     args.workdir.mkdir(parents=True, exist_ok=True)
     env = environment()
+    # Build optimized code before timing, then compile the resource-measurement helper.
     capture(['cargo', 'build', '--release', '--locked', '--offline'], ROOT, env)
     helper = args.workdir / 'measure'
     helper_source = args.workdir / 'measure.rs'
@@ -144,6 +162,7 @@ def main():
     binary = ROOT / 'target/release/Pit'
     cpu = next((line.split(':', 1)[1].strip() for line in Path('/proc/cpuinfo').read_text().splitlines()
                 if line.startswith('model name')), platform.processor())
+    # Record the machine, workload, and measurement rules alongside the numbers.
     report = {
         'recorded_at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'source_commit': capture(['git', 'rev-parse', 'HEAD'], ROOT, env).strip(),
@@ -168,12 +187,14 @@ def main():
         'samples': [],
     }
     reference_trees = None
+    # Trial -1 is warmup. Alternate tool order for measured trials to reduce ordering bias.
     for trial in range(-1, args.trials):
         order = ['Pit', 'Git'] if trial % 2 == 0 else ['Git', 'Pit']
         for tool in order:
             with tempfile.TemporaryDirectory(prefix=f'{tool.lower()}-{trial}-', dir=args.workdir) as directory:
                 cwd = Path(directory)
                 print(f"{'Warmup' if trial < 0 else f'Trial {trial + 1}/{args.trials}'} {tool}: generating {args.files:,} files", flush=True)
+                # Create fresh identical files for each tool run; temporary folders are removed afterward.
                 for index in range(args.files):
                     path = cwd / filename(index)
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -184,9 +205,12 @@ def main():
                 if tool == 'Pit':
                     validation_env.update(GIT_DIR='.pit', GIT_WORK_TREE='.')
 
+                # Ask Git to inspect this repository, including .pit when measuring Pit.
                 def validate(*values):
                     return capture(git_command(*values), cwd, validation_env)
 
+                # Time one operation through the helper and keep its raw measurements.
+                # Reject failed commands rather than including them in the performance report.
                 def measure(operation, *values):
                     result = subprocess.run([str(helper), *command(*values)], cwd=cwd, env=env,
                                             capture_output=True, text=True)
@@ -199,12 +223,14 @@ def main():
                     report['samples'].append(sample)
                     print(f"  {operation}: {sample['wall_ns'] / 1e6:.3f} ms, {sample['peak_rss_kib'] / 1024:.3f} MiB", flush=True)
 
+                # Stage and commit the starting files, then check their count and snapshot ID.
                 measure('add_initial', 'add', 'files')
                 assert len(validate('ls-files', '-z', '--', 'files').split('\0')) - 1 == args.files
                 measure('commit_initial', 'commit', '-m', 'baseline')
                 base_tree = validate('rev-parse', 'HEAD^{tree}').strip()
                 capture(command('branch', 'baseline'), cwd, env)
                 measure('status_clean', 'status')
+                # Change every fifth file, measure status and diff, then stage and commit the edits.
                 for index in range(0, args.files, 5):
                     (cwd / filename(index)).write_bytes(content(index, 1))
                 measure('status_modified', 'status')
@@ -214,10 +240,12 @@ def main():
                 assert len(validate('diff', '--cached', '--name-only', '--', 'files').splitlines()) == report['workload']['modified_files']
                 measure('commit_modified', 'commit', '-m', 'modify every fifth file')
                 updated_tree = validate('rev-parse', 'HEAD^{tree}').strip()
+                # Both tools must save exactly the same file contents and modes in both snapshots.
                 trees = [base_tree, updated_tree]
                 if reference_trees is None:
                     reference_trees = trees
                 assert trees == reference_trees, 'Pit/Git committed different content or modes.'
+                # Switch backward and forward, checking file contents and tracked cleanliness after each switch.
                 measure('switch_baseline', 'switch', 'baseline')
                 assert (cwd / filename(0)).read_bytes() == content(0, 0)
                 assert not validate('status', '--porcelain', '--', 'files')
@@ -225,9 +253,11 @@ def main():
                 assert (cwd / filename(0)).read_bytes() == content(0, 1)
                 assert not validate('status', '--porcelain', '--', 'files')
                 report.setdefault('verified_trees', reference_trees)
-            # Save completed tool runs as well as the final aggregate.
+
+            # Save completed runs immediately so earlier samples survive a later failure.
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(json.dumps(report, indent=2) + '\n')
+    # Summarize measured trials only. Keep warmup samples in the report but out of the medians.
     report['summary'] = []
     for operation in OPERATIONS:
         for tool in ['Pit', 'Git']:

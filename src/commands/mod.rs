@@ -1,3 +1,6 @@
+//! The command handlers reached from main.rs. Each file implements one CLI command.
+//! Shared work belongs in core, so commands do not need to call one another.
+
 pub mod add;
 pub mod branch;
 pub mod commit;

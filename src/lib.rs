@@ -1,3 +1,6 @@
+//! Shared building blocks for Pit. Commands use these modules instead of calling each other.
+//! Repository paths live here so callers agree on where the .pit files belong.
+
 use std::path::{Path, PathBuf};
 
 pub mod commands;
@@ -5,7 +8,7 @@ pub mod core;
 
 pub const PIT_DIR: &str = ".pit";
 
-/// Centralized, cross-platform paths for a Pit repository.
+/// The paths a command needs to find stored objects, branch pointers, and staged files.
 pub struct RepoPaths {
     pub root: PathBuf,
     pub pit_dir: PathBuf,
@@ -18,12 +21,13 @@ pub struct RepoPaths {
 }
 
 impl RepoPaths {
-    /// Builds all repository paths relative to the current directory.
+
+    /// Use the current directory as the repository root.
     pub fn open() -> Self {
         Self::from_root(Path::new("."))
     }
 
-    /// Builds all repository paths from an explicit repo root (cross-platform via `.join()`).
+    /// Build the metadata paths under the supplied root. This only creates path values, not files.
     pub fn from_root(root: &Path) -> Self {
         let pit_dir = root.join(PIT_DIR);
         let refs_dir = pit_dir.join("refs");

@@ -1,3 +1,5 @@
+//! Small filesystem helpers shared by commands: collect paths, read modes, and write files.
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -5,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::ignore::PitIgnore;
 
-/// Normalizes a path to repo-relative with `/` separators and no leading `./`.
+/// Remove a leading ./ and use forward slashes. This does not resolve absolute paths or .. parts.
 pub fn normalize_path(path: &Path) -> String {
     path.strip_prefix(".")
         .unwrap_or(path)
@@ -13,6 +15,9 @@ pub fn normalize_path(path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Walk a selected path and collect files without duplicates.
+/// Always leave .pit alone. Ignore rules apply to paths discovered while walking,
+/// but an explicitly selected file is allowed even if its name matches a rule.
 fn collect_files_inner(
     path: &Path,
     ignore: &PitIgnore,
@@ -25,21 +30,23 @@ fn collect_files_inner(
 
     let is_dir = path.is_dir();
 
-    // Skip repo internals always
+    // Never stage repository history or the staging index as working files.
     if is_dir && path.file_name().is_some_and(|name| name == ".pit") {
         return Ok(());
     }
 
-    // Apply `.Pitignore` during directory traversal (never block an explicitly named file)
+    // An explicit file argument takes priority over the ignore file.
     if !explicit && ignore.is_ignored(&normalize_path(path), is_dir) {
         return Ok(());
     }
 
+    // The set removes duplicates when overlapping directory arguments find the same file.
     if path.is_file() {
         out.insert(path.to_path_buf());
         return Ok(());
     }
 
+    // Only discovered children lose the explicit-argument exception.
     if is_dir {
         let entries = fs::read_dir(path)
             .map_err(|e| format!("Failed to read dir '{}': {e}", path.display()))?;
@@ -53,13 +60,13 @@ fn collect_files_inner(
     Ok(())
 }
 
-/// Recursively collects all non-ignored file paths under `path`, skipping `.pit`
+/// Load the root .pitignore rules and collect the selected path's files into a sorted set.
 pub fn collect_files(path: &Path, out: &mut BTreeSet<PathBuf>) -> Result<(), String> {
     let ignore = PitIgnore::load(Path::new("."));
     collect_files_inner(path, &ignore, true, out)
 }
 
-/// Returns the Git file mode (`120000` symlink, `100755` exec, `100644` regular file).
+/// Translate Unix metadata into the repository mode for a symlink, executable, or regular file.
 pub fn file_mode(meta: &fs::Metadata) -> u32 {
     if meta.file_type().is_symlink() {
         0o120000
@@ -70,7 +77,7 @@ pub fn file_mode(meta: &fs::Metadata) -> u32 {
     }
 }
 
-/// Writes raw bytes to `path` (creating parent dirs) and sets Unix permissions (`0o755` / `0o644`).
+/// Create missing parent directories, write the bytes, and set ordinary file permissions.
 pub fn write_bytes(path: &Path, content: &[u8], mode: u32) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -80,6 +87,7 @@ pub fn write_bytes(path: &Path, content: &[u8], mode: u32) -> Result<(), String>
     }
     fs::write(path, content).map_err(|e| format!("Failed to write '{}': {e}", path.display()))?;
 
+    // Only executable regular files get executable permissions; other modes use 0644 here.
     let perm = if mode == 0o100755 { 0o755 } else { 0o644 };
     fs::set_permissions(path, fs::Permissions::from_mode(perm))
         .map_err(|e| format!("Failed to set permissions on '{}': {e}", path.display()))?;
@@ -87,7 +95,8 @@ pub fn write_bytes(path: &Path, content: &[u8], mode: u32) -> Result<(), String>
     Ok(())
 }
 
-/// Deletes empty parent directories left behind after removing a file (stops at repo root).
+/// After a file is removed, walk upward and remove empty directories.
+/// Stop at . or an empty path, or as soon as a directory cannot be removed.
 pub fn remove_empty_parents(path: &Path) {
     let mut current = path.parent();
     while let Some(dir) = current {

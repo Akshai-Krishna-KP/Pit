@@ -1,15 +1,17 @@
+//! Read terminal arguments, call the selected command, and report failures.
+
 use Pit::commands;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
+/// The top-level argument parser. Clap fills this from the words typed after Pit.
 struct Cli {
     #[command(subcommand)]
     command: Commands,
 }
 
-// Derive macro from clap module, that convert all the enum into cli commands
-// To add new command write it in enum Commands with parameter
 #[derive(Subcommand)]
+/// Each variant becomes a subcommand. Its fields describe the accepted arguments and flags.
 enum Commands {
     Add {
         files: Vec<String>,
@@ -81,15 +83,19 @@ enum Commands {
     },
 }
 
+/// Parse the command, check for a repository, then pass arguments to its handler.
+/// Only start may run without a .pit directory. A handler error becomes an error
+/// message on stderr and a nonzero exit code for scripts to detect.
 fn main() {
     let cli = Cli::parse();
 
-    // Enforce guardrail to make sure there is always .pit directory
+    // Start creates .pit; the other commands expect it to exist already.
     if !matches!(cli.command, Commands::Start) && !std::path::Path::new(".pit").is_dir() {
         eprintln!("Error: not a pit repository (run `pit start` first)");
         std::process::exit(1);
     }
 
+    // Keep argument parsing here and let each handler do the actual repository work.
     let result = match cli.command {
         Commands::Add { files } => commands::add::run(&files),
         Commands::Commit { message } => commands::commit::run(&message),
@@ -108,6 +114,7 @@ fn main() {
         Commands::Merge { branch } => commands::merge::run(&branch),
     };
 
+    // Use the same error path for every command instead of hiding failures.
     if let Err(err) = result {
         eprintln!("Error: {err}");
         std::process::exit(1);

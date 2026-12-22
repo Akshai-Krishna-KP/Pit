@@ -1,15 +1,4 @@
-// Status work by 2 comparison
-
-// HEAD Tree <-> Index
-// In index, not in HEAD -> New File
-// In both, but diff sha1 or mode -> modified
-// In Head. not in index -> deleted
-// If all both, nothing is shown for that file
-
-// Index <-> Working Directory
-// In index, not on disk -> deleted (unstaged)
-// In both, content changed -> modified (unstaged)
-// In disk, not in index -> untracked
+//! Compare the last commit, staged files, and working files.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -20,10 +9,12 @@ use crate::core::index::Index;
 use crate::core::refs::resolve_head;
 use crate::core::tree::load_tree_map;
 
+/// Report staged changes by comparing HEAD with the index, then find local
+/// changes by comparing the index with disk. Files outside the index are untracked.
+/// The comparisons here use ordinary stage-zero entries.
 pub fn run() -> Result<(), String> {
     let repo = RepoPaths::open();
 
-    // Resolve HEAD and flatten it's tree
     let (head_ref, head_commit) = resolve_head(&repo.pit_dir)?;
     let head_label = match (&head_ref, &head_commit) {
         (Some(ref_rel), _) => {
@@ -34,18 +25,18 @@ pub fn run() -> Result<(), String> {
         (None, None) => "On unborn branch".to_string(),
     };
 
+    // Load the committed snapshot; before the first commit it is an empty map.
     let head_files = load_tree_map(&repo.objects_dir, head_commit.as_deref())?;
 
-    // load index into a map of path -> &IndexEntry (stage 0 only)
     let index = Index::load(&repo.index_file)?;
     let index_map = index.stage_zero();
 
-    // walk working directory and normalize paths
+    // Walk visible working files using the shared ignore rules.
     let mut raw_paths: BTreeSet<PathBuf> = BTreeSet::new();
     collect_files(Path::new("."), &mut raw_paths)?;
     let working_files: BTreeSet<String> = raw_paths.iter().map(|p| normalize_path(p)).collect();
 
-    // --- Comparison 1: HEAD <-> Index (staged changes) ---
+    // First comparison: additions, edits, and removals already staged for a commit.
     let mut staged: Vec<(&str, &str)> = Vec::new();
     for (&path, entry) in &index_map {
         match head_files.get(path) {
@@ -63,7 +54,7 @@ pub fn run() -> Result<(), String> {
     }
     staged.sort_by_key(|&(_, path)| path);
 
-    // --- Comparison 2: Index vs Working Dir (unstaged & untracked) ---
+    // Second comparison: missing or changed files on disk. Cached stats can avoid reading unchanged files.
     let mut unstaged: Vec<(&str, &str)> = Vec::new();
     for (&path, entry) in &index_map {
         let disk_path = Path::new(path);
@@ -73,13 +64,14 @@ pub fn run() -> Result<(), String> {
             unstaged.push(("modified", path));
         }
     }
+    // Files found on disk but absent from the ordinary index are shown separately.
     let untracked: Vec<&str> = working_files
         .iter()
         .filter(|p| !index_map.contains_key(p.as_str()))
         .map(|p| p.as_str())
         .collect();
 
-    // --- Print Output ---
+    // Print only groups that contain changes, or a clean message when all groups are empty.
     println!("{head_label}");
     if head_commit.is_none() {
         println!("\n No commits yet");

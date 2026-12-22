@@ -1,21 +1,20 @@
-// Git log
-// Start at HEAD and resolve the current commit and it;s parent
-// Read and parse the commit object
-// Print the commit
-// Jump to the parent and repeat
+//! Display commit messages by following the first-parent history.
+
 use chrono::DateTime;
 
 use crate::RepoPaths;
 use crate::core::commit::read_commit;
 use crate::core::refs::resolve_head;
 
+/// Format a saved timestamp and timezone; keep the raw values if parsing fails.
 fn format_git_date(ts: i64, tz: &str) -> String {
     DateTime::parse_from_str(&format!("{ts} {tz}"), "%s %z")
         .map(|dt| dt.format("%a %b %-d %H:%M:%S %Y %z").to_string())
         .unwrap_or_else(|_| format!("{ts} {tz}"))
 }
 
-/// Splits the raw author header for display without changing stored commit data.
+/// Separate the name and email from the timestamp and timezone.
+/// Split from the right so spaces inside the author name remain intact.
 fn author_display(raw_author: &str) -> (String, String) {
     let parts: Vec<&str> = raw_author.rsplitn(3, ' ').collect();
     if parts.len() == 3 {
@@ -26,6 +25,8 @@ fn author_display(raw_author: &str) -> (String, String) {
     }
 }
 
+/// Start at HEAD, print each commit, and follow its first parent to the root.
+/// Only the first displayed commit gets the HEAD or branch label.
 pub fn run() -> Result<(), String> {
     let repo = RepoPaths::open();
 
@@ -34,6 +35,7 @@ pub fn run() -> Result<(), String> {
         return Err("No commits yet".to_string());
     };
 
+    // Prepare a label showing whether HEAD follows a branch or points directly to a commit.
     let head_decoration = match head_ref {
         Some(ref_rel) => {
             let branch = ref_rel.strip_prefix("refs/heads/").unwrap_or(&ref_rel);
@@ -43,6 +45,7 @@ pub fn run() -> Result<(), String> {
     };
 
     let mut is_first = true;
+    // Read one saved commit at a time rather than loading the entire history.
     loop {
         let commit = read_commit(&repo.objects_dir, &current)?;
         let (author, date) = author_display(&commit.author);
@@ -59,7 +62,7 @@ pub fn run() -> Result<(), String> {
 
         is_first = false;
 
-        // Follow the first parent
+        // For a merge commit, follow only its first parent; stop when there is no parent.
         match commit.parents.first() {
             Some(parent) => current = parent.clone(),
             None => break,

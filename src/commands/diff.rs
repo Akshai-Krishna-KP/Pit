@@ -1,3 +1,5 @@
+//! Show line changes between committed, staged, and working contents.
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::IsTerminal;
@@ -9,18 +11,21 @@ use crate::core::objects::read_blob;
 use crate::core::refs::resolve_head;
 use crate::core::tree::load_tree_map;
 
+/// One display line, borrowing text from the old or new file rather than copying it.
 enum DiffLine<'a> {
     Context(&'a str),
     Remove(&'a str),
     Add(&'a str),
 }
 
-/// Computes a line-by-line diff between `old` and `new` using Longest Common Subsequence (LCS).
+/// Find matching lines using a longest common subsequence table.
+/// Then walk the table to emit unchanged, removed, and added lines in order.
+/// The table uses space proportional to old-line count times new-line count.
 fn diff_lines<'a>(old: &'a [&'a str], new: &'a [&'a str]) -> Vec<DiffLine<'a>> {
     let m = old.len();
     let n = new.len();
 
-    // Build LCS DP table bottom-up
+    // Count the best remaining line matches for each pair of starting positions.
     let mut dp = vec![vec![0usize; n + 1]; m + 1];
     for i in (0..m).rev() {
         for j in (0..n).rev() {
@@ -32,7 +37,7 @@ fn diff_lines<'a>(old: &'a [&'a str], new: &'a [&'a str]) -> Vec<DiffLine<'a>> {
         }
     }
 
-    // Backtrack to emit diff operations in order
+    // Follow matching lines; otherwise choose the removal or addition that preserves more matches.
     let mut out = Vec::new();
     let (mut i, mut j) = (0, 0);
     while i < m && j < n {
@@ -48,6 +53,7 @@ fn diff_lines<'a>(old: &'a [&'a str], new: &'a [&'a str]) -> Vec<DiffLine<'a>> {
             j += 1;
         }
     }
+    // Once one file ends, the remaining lines belong only to the other file.
     while i < m {
         out.push(DiffLine::Remove(old[i]));
         i += 1;
@@ -60,6 +66,8 @@ fn diff_lines<'a>(old: &'a [&'a str], new: &'a [&'a str]) -> Vec<DiffLine<'a>> {
     out
 }
 
+/// Print file headers and line differences, with optional terminal colors.
+/// A zero byte marks binary content; other bytes are displayed as lossy UTF-8 text.
 fn print_file_diff(path: &str, old_bytes: &[u8], new_bytes: &[u8], use_color: bool) {
     if old_bytes == new_bytes {
         return;
@@ -75,7 +83,7 @@ fn print_file_diff(path: &str, old_bytes: &[u8], new_bytes: &[u8], use_color: bo
     println!("{bold}--- a/{path}{reset}");
     println!("{bold}+++ b/{path}{reset}");
 
-    // Treat files containing a null byte as binary
+    // Binary data has no useful line display, so report the difference without dumping bytes.
     if old_bytes.contains(&0) || new_bytes.contains(&0) {
         println!("Binary files a/{path} and b/{path} differ");
         return;
@@ -86,6 +94,7 @@ fn print_file_diff(path: &str, old_bytes: &[u8], new_bytes: &[u8], use_color: bo
     let old_lines: Vec<&str> = old_text.lines().collect();
     let new_lines: Vec<&str> = new_text.lines().collect();
 
+    // Prefix unchanged lines with a space, removals with -, and additions with +.
     for line in diff_lines(&old_lines, &new_lines) {
         match line {
             DiffLine::Context(s) => println!(" {s}"),
@@ -95,6 +104,8 @@ fn print_file_diff(path: &str, old_bytes: &[u8], new_bytes: &[u8], use_color: bo
     }
 }
 
+/// With --staged compare HEAD to the index; otherwise compare index to disk.
+/// Read only ordinary stage-zero entries and print content differences per file.
 pub fn run(staged: bool) -> Result<(), String> {
     let repo = RepoPaths::open();
     let use_color = std::io::stdout().is_terminal();
@@ -103,10 +114,10 @@ pub fn run(staged: bool) -> Result<(), String> {
     let index_map = index.stage_zero();
 
     if staged {
-        // Mode 1: `pit diff --staged` (HEAD tree vs Index)
         let (_, head_commit) = resolve_head(&repo.pit_dir)?;
         let head_map = load_tree_map(&repo.objects_dir, head_commit.as_deref())?;
 
+        // Include paths from both snapshots so additions and deletions are checked too.
         let all_paths: BTreeSet<&str> = head_map
             .keys()
             .map(|s| s.as_str())
@@ -132,7 +143,7 @@ pub fn run(staged: bool) -> Result<(), String> {
             print_file_diff(path, &old_bytes, &new_bytes, use_color);
         }
     } else {
-        // Mode 2: `pit diff` (Index vs Working Tree)
+        // Skip working files whose cached details or contents still match the index.
         for (&path, entry) in &index_map {
             let disk_path = Path::new(path);
             if disk_path.exists() && entry.matches_disk(disk_path)? {

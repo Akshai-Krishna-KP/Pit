@@ -1,3 +1,6 @@
+//! Shared version-control logic: stored content, snapshots, staging, and working files.
+//! Keep reusable operations here; command modules handle arguments and messages.
+
 pub mod checkout;
 pub mod commit;
 pub mod config;

@@ -1,3 +1,5 @@
+//! Combine another branch with the current branch using shared snapshot helpers.
+
 use std::path::Path;
 
 use crate::RepoPaths;
@@ -13,6 +15,9 @@ use crate::core::refs::{read_branch, resolve_head, update_head_ref};
 use crate::core::tree::{load_tree_map, write_tree_from_map};
 use crate::core::worktree::apply_tree;
 
+/// Handle unchanged and fast-forward histories before attempting a three-way merge.
+/// Compare both tips against a common ancestor, apply clean results, and record
+/// conflicts in the index. A clean merge saves a commit with both tips as parents.
 pub fn run(branch_name: &str) -> Result<(), String> {
     let repo = RepoPaths::open();
     let (head_ref, head_commit) = resolve_head(&repo.pit_dir)?;
@@ -21,7 +26,7 @@ pub fn run(branch_name: &str) -> Result<(), String> {
     };
     let theirs = read_branch(&repo.pit_dir, branch_name)?;
 
-    // Case 1: Already up to date
+    // Matching tips, or a tip already in our history, need no new commit.
     if ours == theirs {
         println!("Already up to date.");
         return Ok(());
@@ -33,7 +38,7 @@ pub fn run(branch_name: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    // Case 2: Fast-forward (`ours` is an ancestor of `theirs`)
+    // If our tip is in their history, move forward to their existing snapshot.
     let theirs_ancestors = all_ancestors(&repo.objects_dir, &theirs)?;
     if theirs_ancestors.contains(&ours) {
         checkout_commit(&repo, Some(&ours), &theirs)?;
@@ -42,7 +47,7 @@ pub fn run(branch_name: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    // Case 3: True 3-way merge
+    // For diverged histories, compare base, ours, and theirs path by path.
     let base = find_merge_base(&repo.objects_dir, &ours_ancestors, &theirs)?;
     let base_map = load_tree_map(&repo.objects_dir, base.as_deref())?;
     let ours_map = load_tree_map(&repo.objects_dir, Some(&ours))?;
@@ -50,6 +55,7 @@ pub fn run(branch_name: &str) -> Result<(), String> {
 
     let MergeResult { merged, conflicts } = merge_maps(&base_map, &ours_map, &theirs_map);
     let mut conflict_entries = Vec::new();
+    // Keep available conflict versions: stage 1 is base, 2 is ours, and 3 is theirs.
     for (path, conflict) in &conflicts {
         for (stage, entry) in [(1, conflict.base), (2, conflict.ours), (3, conflict.theirs)] {
             if let Some((mode, sha1)) = entry {
@@ -57,7 +63,7 @@ pub fn run(branch_name: &str) -> Result<(), String> {
             }
         }
 
-        // Write Git-style conflict markers if both sides have content.
+        // When both sides have file contents, place their versions between conflict markers.
         if let (Some((mode, ours_sha)), Some((_, theirs_sha))) = (conflict.ours, conflict.theirs) {
             let ours_bytes = read_blob(&repo.objects_dir, ours_sha)?;
             let theirs_bytes = read_blob(&repo.objects_dir, theirs_sha)?;
@@ -77,12 +83,12 @@ pub fn run(branch_name: &str) -> Result<(), String> {
         }
     }
 
-    // Leave conflict files untouched while applying the clean part of the merge.
+    // Exclude conflict paths so applying clean files does not remove the markers just written.
     let mut clean_current = ours_map;
     clean_current.retain(|path, _| !conflicts.contains_key(path));
     apply_tree(&repo.objects_dir, &clean_current, &merged, false)?;
 
-    // If conflicts occurred, record stages 1/2/3 in index and stop before committing
+    // Save the clean entries and conflict stages, then stop before creating a merge commit.
     if !conflicts.is_empty() {
         let mut index = Index::from_worktree(&merged)?;
         for entry in conflict_entries {
@@ -96,7 +102,7 @@ pub fn run(branch_name: &str) -> Result<(), String> {
         return Err("Automatic merge failed; fix conflicts and commit the result.".to_string());
     }
 
-    // Clean 3-way merge: write merged tree + merge commit with TWO parents
+    // With no conflicts, save the merged snapshot and a commit joining both histories.
     let root_tree_hex = hex::encode(write_tree_from_map(&repo.objects_dir, &merged)?);
 
     let identity = current_identity(&repo.pit_dir)?;

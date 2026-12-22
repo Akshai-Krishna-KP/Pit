@@ -1,3 +1,5 @@
+//! Stage file contents for the next commit.
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -7,42 +9,35 @@ use crate::core::fs::collect_files;
 use crate::core::index::{Index, IndexEntry};
 use crate::core::objects::{ObjectType, write_object};
 
-// Add command should read the content in the files
-// and wrap the content in a blob with header
-// Hash it with SHA-1, that gives 40 character hex string
-// Compress blob with zlib and split the 40 character 40-> {2(Folder name), 38(Filename)}
-// save to .pit/objects/
-// update the .pit/index (staging area)
+/// Expand the requested paths, store each file as a blob, and update the index.
+/// The index remembers which stored version to include in the next commit.
 pub fn run(files: &Vec<String>) -> Result<(), String> {
     let repo = RepoPaths::open();
 
-    // Expand any directories into individual file paths
+    // Walk directories first. A set keeps the same file from being staged twice.
     let mut file_paths = BTreeSet::new();
     for file in files {
         collect_files(Path::new(file), &mut file_paths)?;
     }
 
-    // Load the index
     let index_path = Path::new(".pit").join("index");
     let mut index = Index::load(&index_path)?;
 
+    // Save the bytes separately from the index, which holds their object IDs and file details.
     for file_path in file_paths {
-        // Get the content of the file
         let content = fs::read(&file_path)
             .map_err(|e| format!("Failed to  read '{}': {e}", file_path.display()))?;
 
-        // Build, hash, compress, and write blob object
         let hash_bytes = write_object(&repo.objects_dir, ObjectType::Blob, &content)?;
         let hash_hex = hex::encode(hash_bytes);
 
-        // Update the index File
         let entry = IndexEntry::from_file(&file_path, hash_bytes)?;
         index.upsert(entry);
 
         println!("Stored {} -> {hash_hex}", file_path.display());
     }
 
-    // Save the INDEX file
+    // Write the updated staging list after all requested files have been processed.
     index.save(&index_path)?;
     Ok(())
 }

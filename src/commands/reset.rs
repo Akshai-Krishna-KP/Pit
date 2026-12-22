@@ -1,3 +1,5 @@
+//! Move HEAD and optionally replace the staged snapshot and working files.
+
 use crate::RepoPaths;
 use crate::core::commit::read_commit;
 use crate::core::index::Index;
@@ -5,6 +7,7 @@ use crate::core::refs::{read_branch, resolve_head, update_head_ref};
 use crate::core::tree::load_tree_map;
 use crate::core::worktree::apply_tree;
 
+/// How far a reset reaches: only HEAD, HEAD plus index, or working files too.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ResetMode {
     Soft,
@@ -12,7 +15,8 @@ pub enum ResetMode {
     Hard,
 }
 
-/// Resolves `HEAD`, `HEAD~N`, a local branch name, or a 40-char commit hash.
+/// Resolve HEAD, HEAD~N, a local branch, or a commit object ID.
+/// HEAD~N walks first parents, so a merge follows its first parent too.
 fn resolve_target(
     repo: &RepoPaths,
     target: &str,
@@ -42,16 +46,17 @@ fn resolve_target(
         return Ok(current);
     }
 
-    // Try local branch name first
     if let Ok(hash) = read_branch(&repo.pit_dir, target) {
         return Ok(hash);
     }
 
-    // Fall back to raw 40-char commit hash
     read_commit(&repo.objects_dir, target)?;
     Ok(target.to_string())
 }
 
+/// Choose how much to reset: soft moves HEAD, mixed also replaces the index,
+/// and hard also replaces tracked working files, discarding local changes.
+/// The HEAD update happens before the index and working-file updates.
 pub fn run(target: &str, soft: bool, hard: bool) -> Result<(), String> {
     let mode = if soft {
         ResetMode::Soft
@@ -65,9 +70,9 @@ pub fn run(target: &str, soft: bool, hard: bool) -> Result<(), String> {
     let (head_ref, head_commit) = resolve_head(&repo.pit_dir)?;
     let target_commit = resolve_target(&repo, target, head_commit.as_deref())?;
 
-    // 1. Always move the branch pointer (or detached HEAD)
     update_head_ref(&repo.pit_dir, head_ref.as_deref(), &target_commit)?;
 
+    // Soft reset keeps both staged and working changes exactly where they are.
     if mode == ResetMode::Soft {
         println!("HEAD is now at {} (soft)", &target_commit[..7]);
         return Ok(());
@@ -75,15 +80,15 @@ pub fn run(target: &str, soft: bool, hard: bool) -> Result<(), String> {
 
     let target_files = load_tree_map(&repo.objects_dir, Some(&target_commit))?;
 
+    // Mixed reset replaces staged entries, leaving disk files alone. Cached file stats start empty.
     if mode == ResetMode::Mixed {
-        // 2. Rebuild index from target tree with zeroed stat cache (disk untouched)
         let mut new_index = Index::from_tree(&target_files);
         new_index.save(&repo.index_file)?;
         println!("HEAD is now at {} (mixed)", &target_commit[..7]);
         return Ok(());
     }
 
-    // Mode: Hard — update working tree AND rebuild index (discards local changes)
+    // Hard reset applies the target snapshot to disk, then records fresh file details.
     let current_files = load_tree_map(&repo.objects_dir, head_commit.as_deref())?;
 
     apply_tree(&repo.objects_dir, &current_files, &target_files, true)?;
