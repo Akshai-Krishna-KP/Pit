@@ -10,3 +10,6 @@ pub mod switch;
 pub mod restore;
 pub mod merge;
 pub mod rebase;
+pub mod tag;
+pub mod diff;
+pub mod reset;

@@ -29,9 +29,23 @@ enum Commands {
         #[arg(short, long)]
         message: String,
     },
+    Diff {
+        #[arg(long)]
+        staged: bool,
+    },
     Log,
     Rebase {
         branch: String,
+    },
+    Reset {
+        #[arg(long, conflicts_with_all = ["mixed", "hard"])]
+        soft: bool,
+        #[arg(long, conflicts_with_all = ["soft", "hard"])]
+        mixed: bool,
+        #[arg(long, conflicts_with_all = ["soft", "mixed"])]
+        hard: bool,
+        #[arg(default_value = "HEAD")]
+        target: String,
     },
     Restore {
         #[arg(long)]
@@ -52,6 +66,15 @@ enum Commands {
         #[arg(long)]
         detach: bool,
         target: String,
+    },
+    Tag {
+        #[arg(short = 'a', long)]
+        annotate: bool,
+        #[arg(short = 'm', long)]
+        message: Option<String>,
+        #[arg(short = 'd', long, conflicts_with_all = ["annotate", "message"])]
+        delete: bool,
+        name: Option<String>,
     },
 }
 
@@ -76,6 +99,10 @@ fn main() {
         Commands::Switch { create, detach, target } => commands::switch::run(&target, create, detach),
         Commands::Restore { staged, files } => commands::restore::run(&files, staged),
         Commands::Rebase { branch } => commands::rebase::run(&branch),
+        Commands::Tag { annotate, message, delete, name } => commands::tag::run(name.as_deref(), annotate, message.as_deref(), delete),
+        Commands::Diff { staged } => commands::diff::run(staged),
+        Commands::Reset { soft, hard, target, .. } => commands::reset::run(&target, soft, hard),
+
     };
 
     if let Err(err) = result {
