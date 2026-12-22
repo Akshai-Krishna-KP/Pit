@@ -49,11 +49,11 @@ pit commit -m "Initial commit"
 pit log
 ```
 
-Configuration is stored in `.pit/config`. Use `pit config --global` to read or write `~/.pitconfig`. `PIT_AUTHOR_NAME` and `PIT_AUTHOR_EMAIL` override configured author values.
+Configuration is stored in `.pit/config`. Use `pit config --global` to read or write `~/.pitconfig`; the current CLI requires an initialized repository even for global configuration. `PIT_AUTHOR_NAME` and `PIT_AUTHOR_EMAIL` override configured author values.
 
 ## Git interoperability
 
-Pit and Git can read each other’s commits and staged files within the supported repository format. Regular-file workflows for all 15 commands were verified with Git 2.56.1.
+Pit and Git can read each other’s commits and staged files within the supported repository format. Regular-file smoke checks covering all 15 commands passed with Git 2.56.1, including a clean two-parent merge, rebase, and reading Git-created commits and staged entries. This does not imply complete Git command parity.
 
 From an initialized Pit repository, Git can inspect the same data with its [`GIT_DIR`](https://git-scm.com/docs/git) override:
 
@@ -92,7 +92,7 @@ A `.pitignore` file in the repository root excludes matching paths during direct
 
 ## Performance
 
-Measured on 2026-12-22 with a release build of Pit and Git 2.56.1 on Linux, an Intel Core i7-13650HX, and a Btrfs filesystem.
+The recorded benchmark below was measured on 2026-12-22 with a release build of Pit and Git 2.56.1 on Linux, an Intel Core i7-13650HX, and a Btrfs filesystem. It is a snapshot of that run, not a performance guarantee for later revisions.
 
 The workload contains **20,000 text files across 200 folders** (78.125 MiB), with one-byte edits to **4,000 files**. The chart and table show median elapsed time and peak resident memory from five measured trials after warmup, with filesystem caches retained.
 
@@ -126,4 +126,21 @@ These are explanations based on the implementation, not confirmed by CPU or allo
 
 ## Project scope
 
-Pit is intended for learning and experimentation with local version control. Remote operations and merge/rebase continuation or abort are not implemented.
+Pit is intended for learning and experimentation with local version control. Remote operations and merge/rebase continuation or abort are not implemented. Merge compares whole-file versions; different edits to the same file can conflict even when they affect separate lines. Rebase follows first-parent history rather than preserving merge topology.
+
+> [!IMPORTANT]
+> Conflict recovery is incomplete: staging a resolved file does not clear existing conflict stages, and ordinary commit does not record a pending merge's second parent. Working-file writes also do not reconstruct symbolic links.
+
+> [!WARNING]
+> File, index, and reference updates are not transactional, and local-change protection is incomplete. Keep backups of valuable work when experimenting with commands that replace or remove files.
+
+## Documentation and contributing
+
+- [Project architecture and workflow](docs/README.md) — entry points, storage, and dependency diagrams.
+- [Command guides](docs/commands/mod.md) — usage, execution flow, core interactions, and failure behavior.
+- [Core module guides](docs/core/mod.md) — functions, data structures, and module relationships.
+- [Contributing](CONTRIBUTING.md) — required coding style, module boundaries, and verification steps.
+
+## License
+
+Released under the [Unlicense](LICENSE), permitting use, modification, sale, and redistribution without an attribution requirement. Third-party dependencies retain their own licenses.
