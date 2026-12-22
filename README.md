@@ -27,7 +27,8 @@
 | `log`        | View the history of commits              |
 | `rm`         | Remove file from disk and staging        |
 | `branch`     | Create or list branches                  |
-| `checkout`   | Switch branches or restore files         |
+| `switch`     | Switch branches                          |
+| `restore`    | Restore files                            |
 | `config`     | Set configuration options                |
 | `merge`      | Merge another branch into the current one|
 | `rebase`     | Reapply commits on top of another branch |

@@ -6,3 +6,5 @@ pub mod log;
 pub mod rm;
 pub mod branch;
 pub mod config;
+pub mod switch;
+pub mod restore;

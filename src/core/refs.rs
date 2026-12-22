@@ -113,3 +113,20 @@ pub fn delete_branch(name: &str) -> Result<(), String> {
 
     Ok(())
 }
+
+/// Reads the 40-char commit hash that local branch `name` points to.
+pub fn read_branch(pit_dir: &Path, name: &str) -> Result<String, String> {
+    let ref_path = pit_dir.join("refs").join("heads").join(name);
+    if !ref_path.exists() {
+        return Err(format!("Branch '{name}' not found"));
+    }
+
+    let hash = fs::read_to_string(&ref_path)
+        .map_err(|e| format!("Failed to read branch '{name}': {e}"))?;
+    let hash = hash.trim().to_string();
+    if hash.len() != 40 {
+        return Err(format!("Corrupted branch ref '{name}': invalid hash '{hash}'"));
+    }
+
+    Ok(hash)
+}
