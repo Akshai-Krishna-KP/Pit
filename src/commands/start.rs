@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-pub fn run() -> Result<(), String>{
+pub fn run() -> Result<(), String> {
     // Get the Path to the folder.
     let root_dir = Path::new(".pit");
     if root_dir.exists() {
@@ -28,7 +28,7 @@ pub fn run() -> Result<(), String>{
     // objects/: Store blob, trees, commits, and tags
     // HEAD: Contain reference to the current working head
     // refs/: Contain heads and tags and remote
-    // refs/heads/: Store branch tip commit hashes later 
+    // refs/heads/: Store branch tip commit hashes later
 
     println!("Initialized empty pit repository in .pit/");
     Ok(())

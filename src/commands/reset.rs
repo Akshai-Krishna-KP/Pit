@@ -1,13 +1,9 @@
-use std::fs;
-use std::path::Path;
-
 use crate::RepoPaths;
-use crate::core::checkout::{remove_empty_parents, write_blob};
-use crate::core::graph::read_parents;
-use crate::core::index::{Index, IndexEntry};
-use crate::core::objects::{ObjectType, read_object};
-use crate::core::refs::{read_branch, resolve_head};
+use crate::core::commit::read_commit;
+use crate::core::index::Index;
+use crate::core::refs::{read_branch, resolve_head, update_head_ref};
 use crate::core::tree::load_tree_map;
+use crate::core::worktree::apply_tree;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ResetMode {
@@ -37,7 +33,7 @@ fn resolve_target(
             .ok_or_else(|| "HEAD has no commits yet".to_string())?;
 
         for _ in 0..steps {
-            let parents = read_parents(&repo.objects_dir, &current)?;
+            let parents = read_commit(&repo.objects_dir, &current)?.parents;
             current = parents
                 .into_iter()
                 .next()
@@ -52,33 +48,8 @@ fn resolve_target(
     }
 
     // Fall back to raw 40-char commit hash
-    let (obj_type, _) = read_object(&repo.objects_dir, target)?;
-    if obj_type != ObjectType::Commit {
-        return Err(format!("Target '{target}' is not a commit"));
-    }
+    read_commit(&repo.objects_dir, target)?;
     Ok(target.to_string())
-}
-
-fn update_head_ref(
-    repo: &RepoPaths,
-    head_ref: Option<&str>,
-    commit_hex: &str,
-) -> Result<(), String> {
-    match head_ref {
-        Some(ref_rel) => {
-            let ref_path = repo.pit_dir.join(ref_rel);
-            if let Some(parent) = ref_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("Failed to create ref dir: {e}"))?;
-            }
-            fs::write(&ref_path, format!("{commit_hex}\n"))
-                .map_err(|e| format!("Failed to update ref '{ref_rel}': {e}"))?;
-        }
-        None => {
-            fs::write(&repo.head_file, format!("{commit_hex}\n"))
-                .map_err(|e| format!("Failed to update .pit/HEAD: {e}"))?;
-        }
-    }
-    Ok(())
 }
 
 pub fn run(target: &str, soft: bool, hard: bool) -> Result<(), String> {
@@ -95,7 +66,7 @@ pub fn run(target: &str, soft: bool, hard: bool) -> Result<(), String> {
     let target_commit = resolve_target(&repo, target, head_commit.as_deref())?;
 
     // 1. Always move the branch pointer (or detached HEAD)
-    update_head_ref(&repo, head_ref.as_deref(), &target_commit)?;
+    update_head_ref(&repo.pit_dir, head_ref.as_deref(), &target_commit)?;
 
     if mode == ResetMode::Soft {
         println!("HEAD is now at {} (soft)", &target_commit[..7]);
@@ -106,24 +77,7 @@ pub fn run(target: &str, soft: bool, hard: bool) -> Result<(), String> {
 
     if mode == ResetMode::Mixed {
         // 2. Rebuild index from target tree with zeroed stat cache (disk untouched)
-        let mut new_index = Index::default();
-        for (path, &(file_mode, sha1)) in &target_files {
-            new_index.upsert(IndexEntry {
-                ctime_sec: 0,
-                ctime_nsec: 0,
-                mtime_sec: 0,
-                mtime_nsec: 0,
-                dev: 0,
-                ino: 0,
-                mode: file_mode,
-                uid: 0,
-                gid: 0,
-                file_size: 0,
-                sha1,
-                flags: path.len().min(0x0FFF) as u16,
-                path: path.clone(),
-            });
-        }
+        let mut new_index = Index::from_tree(&target_files);
         new_index.save(&repo.index_file)?;
         println!("HEAD is now at {} (mixed)", &target_commit[..7]);
         return Ok(());
@@ -132,24 +86,8 @@ pub fn run(target: &str, soft: bool, hard: bool) -> Result<(), String> {
     // Mode: Hard — update working tree AND rebuild index (discards local changes)
     let current_files = load_tree_map(&repo.objects_dir, head_commit.as_deref())?;
 
-    for path in current_files.keys() {
-        if !target_files.contains_key(path) {
-            let disk_path = Path::new(path);
-            if disk_path.exists() {
-                fs::remove_file(disk_path)
-                    .map_err(|e| format!("Failed to remove '{path}': {e}"))?;
-                remove_empty_parents(disk_path);
-            }
-        }
-    }
-
-    let mut new_index = Index::default();
-    for (path, &(file_mode, sha1)) in &target_files {
-        let disk_path = Path::new(path);
-        write_blob(&repo.objects_dir, disk_path, file_mode, sha1)?;
-        new_index.upsert(IndexEntry::from_file(disk_path, sha1)?);
-    }
-    new_index.save(&repo.index_file)?;
+    apply_tree(&repo.objects_dir, &current_files, &target_files, true)?;
+    Index::from_worktree(&target_files)?.save(&repo.index_file)?;
 
     println!("HEAD is now at {}", &target_commit[..7]);
     Ok(())

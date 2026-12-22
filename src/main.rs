@@ -34,6 +34,9 @@ enum Commands {
         staged: bool,
     },
     Log,
+    Merge {
+        branch: String,
+    },
     Rebase {
         branch: String,
     },
@@ -102,7 +105,7 @@ fn main() {
         Commands::Tag { annotate, message, delete, name } => commands::tag::run(name.as_deref(), annotate, message.as_deref(), delete),
         Commands::Diff { staged } => commands::diff::run(staged),
         Commands::Reset { soft, hard, target, .. } => commands::reset::run(&target, soft, hard),
-
+        Commands::Merge { branch } => commands::merge::run(&branch),
     };
 
     if let Err(err) = result {

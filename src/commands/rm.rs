@@ -27,8 +27,7 @@ pub fn run(files: &[String], cached: bool) -> Result<(), String> {
 
         // Remove from working tree unless --cached
         if !cached && path.exists() {
-            fs::remove_file(path)
-                .map_err(|e| format!("Failed to remove '{norm}': {e}"))?;
+            fs::remove_file(path).map_err(|e| format!("Failed to remove '{norm}': {e}"))?;
         }
 
         println!("rm '{norm}'");

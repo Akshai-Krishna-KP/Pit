@@ -1,33 +1,15 @@
-use std::path::Path;
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use crate::core::objects::{read_object, write_object, ObjectType};
+use crate::core::commit::read_commit;
+use crate::core::objects::{ObjectType, read_object, write_object};
+
+pub type TreeEntry = (u32, [u8; 20]);
+pub type TreeMap = BTreeMap<String, TreeEntry>;
 
 pub enum TreeNode {
-    Blob {mode: u32, sha1: [u8; 20]},
+    Blob { mode: u32, sha1: [u8; 20] },
     Dir(BTreeMap<String, TreeNode>),
-}
-
-/// Extracts the root tree 40-char hex hash from a commit object.
-pub fn read_commit_tree(objects_dir: &Path, commit_hex: &str) -> Result<String, String> {
-    let (obj_type, body) = read_object(objects_dir, commit_hex)?;
-    if obj_type != ObjectType::Commit {
-        return Err(format!("Expected commit object for '{commit_hex}'"));
-    }
-
-    let text = String::from_utf8(body)
-        .map_err(|_| format!("Commit '{commit_hex}' contains invalid UTF-8"))?;
-
-    for line in text.lines() {
-        if let Some(tree_hex) = line.strip_prefix("tree ") {
-            return Ok(tree_hex.trim().to_string());
-        }
-        if line.is_empty() {
-            break;
-        }
-    }
-
-    Err(format!("Commit '{commit_hex}' is missing a tree header"))
 }
 
 /// Recursively flattens a Git tree object into `path -> (mode, sha1)`.
@@ -35,7 +17,7 @@ pub fn flatten_tree(
     objects_dir: &Path,
     tree_hex: &str,
     prefix: &str,
-    out: &mut BTreeMap<String, (u32, [u8; 20])>,
+    out: &mut TreeMap,
 ) -> Result<(), String> {
     let (obj_type, data) = read_object(objects_dir, tree_hex)?;
     if obj_type != ObjectType::Tree {
@@ -87,7 +69,6 @@ pub fn flatten_tree(
 
     Ok(())
 }
-
 
 /// Inserts a staged file path (e.g. `src/commands/add.rs`) into the nested tree map.
 pub fn insert_path(
@@ -160,10 +141,7 @@ pub fn write_tree(
 }
 
 /// Builds and writes all tree objects from a flat `path -> (mode, sha1)` map.
-pub fn write_tree_from_map(
-    objects_dir: &Path,
-    map: &BTreeMap<String, (u32, [u8; 20])>,
-) -> Result<[u8; 20], String> {
+pub fn write_tree_from_map(objects_dir: &Path, map: &TreeMap) -> Result<[u8; 20], String> {
     let mut root = BTreeMap::new();
     for (path, &(mode, sha1)) in map {
         let parts: Vec<&str> = path.split('/').collect();
@@ -173,13 +151,10 @@ pub fn write_tree_from_map(
 }
 
 /// Reads a commit's flattened tree into `path -> (mode, sha1)` (empty map if `None`).
-pub fn load_tree_map(
-    objects_dir: &Path,
-    commit_hex: Option<&str>,
-) -> Result<BTreeMap<String, (u32, [u8; 20])>, String> {
+pub fn load_tree_map(objects_dir: &Path, commit_hex: Option<&str>) -> Result<TreeMap, String> {
     let mut map = BTreeMap::new();
     if let Some(hex) = commit_hex {
-        let tree_hex = read_commit_tree(objects_dir, hex)?;
+        let tree_hex = read_commit(objects_dir, hex)?.tree;
         flatten_tree(objects_dir, &tree_hex, "", &mut map)?;
     }
     Ok(map)

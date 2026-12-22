@@ -8,7 +8,7 @@
 // Load (deserialize)
 // Modify in memory
 // Save (serialize)
- 
+
 // Rules
 // Big-endian byte order
 // 8-byte alignment padding at the end of every entry
@@ -17,17 +17,20 @@
 
 // Most important Part. Handle with care.
 
-use std::os::unix::fs::MetadataExt;
+use sha1::{Digest, Sha1};
+use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use sha1::{Sha1, Digest};
 
+use crate::core::fs::file_mode;
 use crate::core::objects::{ObjectType, hash_object};
+use crate::core::tree::TreeMap;
 
 #[derive(Debug, Clone)]
 pub struct IndexEntry {
     // Filesystem metadata
-    // This much value is stored as cache for speed 
+    // This much value is stored as cache for speed
     // And 1-1 interoperability between Git and Pit
     pub ctime_sec: u32,
     pub ctime_nsec: u32,
@@ -35,7 +38,7 @@ pub struct IndexEntry {
     pub mtime_nsec: u32,
     pub dev: u32,
     pub ino: u32,
-    pub mode: u32,  // 0o100644 (file), 0o100755 (exec), 0o120000 (symlink)
+    pub mode: u32, // 0o100644 (file), 0o100755 (exec), 0o120000 (symlink)
     pub uid: u32,
     pub gid: u32,
     pub file_size: u32,
@@ -53,28 +56,37 @@ pub struct Index {
     pub entries: Vec<IndexEntry>,
 }
 
-/// Returns the Git file mode (`120000` symlink, `100755` exec, `100644` regular file).
-pub fn file_mode(meta: &fs::Metadata) -> u32 {
-    if meta.file_type().is_symlink() {
-        0o120000
-    } else if meta.mode() & 0o111 != 0 {
-        0o100755
-    } else {
-        0o100644
-    }
-}
-
 // Build an Entry from Disk
 // Read files metadata, normalize the path to repo-relative with / separators
 // and packs mode and flags
 impl IndexEntry {
+    /// Builds an entry from object metadata without a filesystem stat cache.
+    /// Stage 0 is normal; stages 1/2/3 represent base/ours/theirs conflicts.
+    pub fn from_object(path: &str, mode: u32, sha1: [u8; 20], stage: u16) -> Self {
+        Self {
+            ctime_sec: 0,
+            ctime_nsec: 0,
+            mtime_sec: 0,
+            mtime_nsec: 0,
+            dev: 0,
+            ino: 0,
+            mode,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            sha1,
+            flags: ((stage & 0b11) << 12) | path.len().min(0x0FFF) as u16,
+            path: path.to_string(),
+        }
+    }
+
     pub fn from_file(file_path: &Path, sha1: [u8; 20]) -> Result<Self, String> {
         // Queries the metadata about a file without following symlinks.
         let meta = fs::symlink_metadata(file_path)
             .map_err(|e| format!("Failed to stat '{}': {e}", file_path.display()))?;
 
         let path = crate::core::fs::normalize_path(file_path);
-        
+
         let mode = file_mode(&meta);
 
         let flags = path.len().min(0x0FFF) as u16;
@@ -111,28 +123,67 @@ impl IndexEntry {
             && meta.mtime() as u32 == self.mtime_sec
             && meta.mtime_nsec() as u32 == self.mtime_nsec
         {
-                return Ok(true);
+            return Ok(true);
         }
 
         // Slow path: stat changed, verify actual blob hash and mode
-        let content = fs::read(path)
-            .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
+        let content =
+            fs::read(path).map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
         let disk_sha1 = hash_object(ObjectType::Blob, &content);
         Ok(disk_sha1 == self.sha1 && disk_mode == self.mode)
     }
 }
 
 impl Index {
+    /// Builds an index without reading or modifying working files.
+    pub fn from_tree(tree: &TreeMap) -> Self {
+        Self {
+            entries: tree
+                .iter()
+                .map(|(path, &(mode, sha1))| IndexEntry::from_object(path, mode, sha1, 0))
+                .collect(),
+        }
+    }
+
+    /// Builds an index using the current working files' stat information.
+    pub fn from_worktree(tree: &TreeMap) -> Result<Self, String> {
+        let entries = tree
+            .iter()
+            .map(|(path, &(_, sha1))| IndexEntry::from_file(Path::new(path), sha1))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { entries })
+    }
+
+    pub fn stage_zero(&self) -> BTreeMap<&str, &IndexEntry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.stage() == 0)
+            .map(|entry| (entry.path.as_str(), entry))
+            .collect()
+    }
+
+    /// Returns the staged tree, rejecting unresolved conflicts.
+    pub fn to_tree_map(&self) -> Result<TreeMap, String> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                if entry.stage() != 0 {
+                    return Err(format!("Unmerged entry in index: '{}'", entry.path));
+                }
+                Ok((entry.path.clone(), (entry.mode, entry.sha1)))
+            })
+            .collect()
+    }
+
     // Load (Deserialize)
-    // Reads .pit/index, checks "DIRC", version 2, 
+    // Reads .pit/index, checks "DIRC", version 2,
     // and the trailing SHA-1 checksum, then parses each aligned entry.
     pub fn load(index_path: &Path) -> Result<Self, String> {
         if !index_path.exists() {
             return Ok(Self::default());
         }
 
-        let data = fs::read(index_path)
-            .map_err(|e| format!("Failed to read index: {e}"))?;
+        let data = fs::read(index_path).map_err(|e| format!("Failed to read index: {e}"))?;
 
         if data.len() < 12 + 20 || &data[0..4] != b"DIRC" {
             return Err("Invalid or corrupted index file".to_string());
@@ -205,7 +256,7 @@ impl Index {
     }
 
     // Modify in Memory
-    // Replaces an existing stage-0 entry 
+    // Replaces an existing stage-0 entry
     // with the same path (so no duplicates sneak in), or deletes one.
     pub fn upsert(&mut self, entry: IndexEntry) {
         if let Some(existing) = self
@@ -218,14 +269,14 @@ impl Index {
             self.entries.push(entry);
         }
     }
-    
+
     pub fn remove(&mut self, path: &str) {
         self.entries.retain(|e| e.path != path);
     }
 
     // Save (Serialize)
-    // Sorts by raw path bytes, 
-    // writes the header + padded entries + SHA-1 checksum, 
+    // Sorts by raw path bytes,
+    // writes the header + padded entries + SHA-1 checksum,
     // and swaps atomically via index.lock.
     pub fn save(&mut self, index_path: &Path) -> Result<(), String> {
         self.entries.sort_by(|a, b| {
@@ -270,14 +321,9 @@ impl Index {
 
         // Atomic write
         let lock_path = index_path.with_extension("lock");
-        fs::write(&lock_path, &buf)
-            .map_err(|e| format!("Failed to write index.lock: {e}"))?;
-        fs::rename(&lock_path, index_path)
-            .map_err(|e| format!("Failed to replace index: {e}"))?;
+        fs::write(&lock_path, &buf).map_err(|e| format!("Failed to write index.lock: {e}"))?;
+        fs::rename(&lock_path, index_path).map_err(|e| format!("Failed to replace index: {e}"))?;
 
         Ok(())
     }
 }
-
-
-

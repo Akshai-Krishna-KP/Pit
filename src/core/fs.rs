@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+use crate::core::ignore::PitIgnore;
 
 /// Normalizes a path to repo-relative with `/` separators and no leading `./`.
 pub fn normalize_path(path: &Path) -> String {
@@ -8,114 +11,6 @@ pub fn normalize_path(path: &Path) -> String {
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
-}
-
-struct IgnoreRule {
-    negated: bool,
-    dir_only: bool,
-    anchored: bool,
-    pattern: String,
-}
-
-pub struct PitIgnore {
-    rules: Vec<IgnoreRule>,
-}
-
-impl PitIgnore {
-    /// Loads rules from `.pitignore` at the repo root (empty if missing).
-    pub fn load(root: &Path) -> Self {
-        let content = fs::read_to_string(root.join(".pitignore")).unwrap_or_default();
-        let mut rules = Vec::new();
-
-        for raw in content.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-
-            let (negated, line) = match line.strip_prefix('!') {
-                Some(rest) => (true, rest),
-                None => (false, line),
-            };
-
-            let (dir_only, line) = match line.strip_suffix('/') {
-                Some(rest) => (true, rest),
-                None => (false, line),
-            };
-
-            let (anchored, line) = match line.strip_prefix('/') {
-                Some(rest) => (true, rest),
-                None => (false, line),
-            };
-
-            if !line.is_empty() {
-                rules.push(IgnoreRule {
-                    negated,
-                    dir_only,
-                    anchored,
-                    pattern: line.to_string(),
-                });
-            }
-        }
-
-        Self { rules }
-    }
-
-    /// Returns `true` if `path` (normalized repo-relative) should be ignored.
-    pub fn is_ignored(&self, path: &Path, is_dir: bool) -> bool {
-        let norm = normalize_path(path);
-        let file_name = norm.rsplit('/').next().unwrap_or(&norm);
-        let mut ignored = false;
-
-        for rule in &self.rules {
-            if rule.dir_only && !is_dir {
-                continue;
-            }
-
-            let target = if rule.anchored || rule.pattern.contains('/') {
-                norm.as_str()
-            } else {
-                file_name
-            };
-
-            if wildcard_match(&rule.pattern, target) {
-                ignored = !rule.negated;
-            }
-        }
-
-        ignored
-    }
-}
-
-/// Simple glob matcher supporting `*` (any chars) and `?` (single char).
-fn wildcard_match(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    let (mut pi, mut ti) = (0, 0);
-    let (mut star, mut match_pos) = (None, 0);
-
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            match_pos = ti;
-            pi += 1;
-        } else if let Some(s) = star {
-            pi = s + 1;
-            match_pos += 1;
-            ti = match_pos;
-        } else {
-            return false;
-        }
-    }
-
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-
-    pi == p.len()
 }
 
 fn collect_files_inner(
@@ -131,16 +26,12 @@ fn collect_files_inner(
     let is_dir = path.is_dir();
 
     // Skip repo internals always
-    if is_dir {
-        if let Some(name) = path.file_name() {
-            if name == ".pit" {
-                return Ok(());
-            }
-        }
+    if is_dir && path.file_name().is_some_and(|name| name == ".pit") {
+        return Ok(());
     }
 
     // Apply `.Pitignore` during directory traversal (never block an explicitly named file)
-    if !explicit && ignore.is_ignored(path, is_dir) {
+    if !explicit && ignore.is_ignored(&normalize_path(path), is_dir) {
         return Ok(());
     }
 
@@ -162,8 +53,50 @@ fn collect_files_inner(
     Ok(())
 }
 
-/// Recursively collects all non-ignored file paths under `path`, skipping `.pit` 
+/// Recursively collects all non-ignored file paths under `path`, skipping `.pit`
 pub fn collect_files(path: &Path, out: &mut BTreeSet<PathBuf>) -> Result<(), String> {
     let ignore = PitIgnore::load(Path::new("."));
     collect_files_inner(path, &ignore, true, out)
+}
+
+/// Returns the Git file mode (`120000` symlink, `100755` exec, `100644` regular file).
+pub fn file_mode(meta: &fs::Metadata) -> u32 {
+    if meta.file_type().is_symlink() {
+        0o120000
+    } else if meta.mode() & 0o111 != 0 {
+        0o100755
+    } else {
+        0o100644
+    }
+}
+
+/// Writes raw bytes to `path` (creating parent dirs) and sets Unix permissions (`0o755` / `0o644`).
+pub fn write_bytes(path: &Path, content: &[u8], mode: u32) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create dir '{}': {e}", parent.display()))?;
+    }
+    fs::write(path, content).map_err(|e| format!("Failed to write '{}': {e}", path.display()))?;
+
+    let perm = if mode == 0o100755 { 0o755 } else { 0o644 };
+    fs::set_permissions(path, fs::Permissions::from_mode(perm))
+        .map_err(|e| format!("Failed to set permissions on '{}': {e}", path.display()))?;
+
+    Ok(())
+}
+
+/// Deletes empty parent directories left behind after removing a file (stops at repo root).
+pub fn remove_empty_parents(path: &Path) {
+    let mut current = path.parent();
+    while let Some(dir) = current {
+        if dir.as_os_str().is_empty() || dir == Path::new(".") {
+            break;
+        }
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        current = dir.parent();
+    }
 }

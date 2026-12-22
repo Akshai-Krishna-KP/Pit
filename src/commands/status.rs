@@ -11,14 +11,14 @@
 // In both, content changed -> modified (unstaged)
 // In disk, not in index -> untracked
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::collections::{BTreeMap, BTreeSet};
 
 use crate::RepoPaths;
-use crate::core::refs::resolve_head;
-use crate::core::index::{Index, IndexEntry};
 use crate::core::fs::{collect_files, normalize_path};
-use crate::core::tree::{flatten_tree, read_commit_tree};
+use crate::core::index::Index;
+use crate::core::refs::resolve_head;
+use crate::core::tree::load_tree_map;
 
 pub fn run() -> Result<(), String> {
     let repo = RepoPaths::open();
@@ -34,36 +34,23 @@ pub fn run() -> Result<(), String> {
         (None, None) => "On unborn branch".to_string(),
     };
 
-    let mut head_files: BTreeMap<String, (u32, [u8; 20])> = BTreeMap::new();
-    if let Some(commit_hex) = &head_commit {
-        let tree_hex = read_commit_tree(&repo.objects_dir, commit_hex)?;
-        flatten_tree(&repo.objects_dir, &tree_hex, "", &mut head_files)?;
-    }
+    let head_files = load_tree_map(&repo.objects_dir, head_commit.as_deref())?;
 
     // load index into a map of path -> &IndexEntry (stage 0 only)
     let index = Index::load(&repo.index_file)?;
-    let index_map: BTreeMap<&str, &IndexEntry> = index
-        .entries
-        .iter()
-        .filter(|e| e.stage() == 0)
-        .map(|e| (e.path.as_str(), e))
-        .collect();
+    let index_map = index.stage_zero();
 
     // walk working directory and normalize paths
     let mut raw_paths: BTreeSet<PathBuf> = BTreeSet::new();
     collect_files(Path::new("."), &mut raw_paths)?;
-    let working_files: BTreeSet<String> = raw_paths
-        .iter()
-        .map(|p| normalize_path(p))
-        .collect();
+    let working_files: BTreeSet<String> = raw_paths.iter().map(|p| normalize_path(p)).collect();
 
     // --- Comparison 1: HEAD <-> Index (staged changes) ---
     let mut staged: Vec<(&str, &str)> = Vec::new();
     for (&path, entry) in &index_map {
         match head_files.get(path) {
             None => staged.push(("new file", path)),
-            Some(&(head_mode, head_sha1))
-            if head_mode != entry.mode || head_sha1 != entry.sha1 => {
+            Some(&(head_mode, head_sha1)) if head_mode != entry.mode || head_sha1 != entry.sha1 => {
                 staged.push(("modified", path));
             }
             Some(_) => {}
@@ -82,8 +69,7 @@ pub fn run() -> Result<(), String> {
         let disk_path = Path::new(path);
         if !disk_path.exists() {
             unstaged.push(("deleted", path));
-        }
-        else if !entry.matches_disk(disk_path)? {
+        } else if !entry.matches_disk(disk_path)? {
             unstaged.push(("modified", path));
         }
     }
@@ -123,6 +109,6 @@ pub fn run() -> Result<(), String> {
     if staged.is_empty() && unstaged.is_empty() && untracked.is_empty() {
         println!("nothing to commit, working tree clean");
     }
-    
+
     Ok(())
 }

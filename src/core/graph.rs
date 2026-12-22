@@ -1,29 +1,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 
-use crate::core::objects::{read_object, ObjectType};
-
-/// Returns all parent commit hashes listed in a commit object.
-pub fn read_parents(objects_dir: &Path, commit_hex: &str) -> Result<Vec<String>, String> {
-    let (obj_type, body) = read_object(objects_dir, commit_hex)?;
-    if obj_type != ObjectType::Commit {
-        return Err(format!("Expected commit object for '{commit_hex}'"));
-    }
-
-    let text = String::from_utf8(body)
-        .map_err(|_| format!("Commit '{commit_hex}' contains invalid UTF-8"))?;
-
-    let mut parents = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
-            break;
-        }
-        if let Some(p) = line.strip_prefix("parent ") {
-            parents.push(p.trim().to_string());
-        }
-    }
-    Ok(parents)
-}
+use crate::core::commit::read_commit;
 
 /// Collects `start` and all commits reachable from it via BFS across all parents.
 pub fn all_ancestors(objects_dir: &Path, start: &str) -> Result<HashSet<String>, String> {
@@ -35,7 +13,7 @@ pub fn all_ancestors(objects_dir: &Path, start: &str) -> Result<HashSet<String>,
         if !visited.insert(hash.clone()) {
             continue;
         }
-        for parent in read_parents(objects_dir, &hash)? {
+        for parent in read_commit(objects_dir, &hash)?.parents {
             if !visited.contains(&parent) {
                 queue.push_back(parent);
             }
@@ -62,7 +40,7 @@ pub fn find_merge_base(
         if ours_ancestors.contains(&hash) {
             return Ok(Some(hash));
         }
-        for parent in read_parents(objects_dir, &hash)? {
+        for parent in read_commit(objects_dir, &hash)?.parents {
             if !visited.contains(&parent) {
                 queue.push_back(parent);
             }
@@ -83,7 +61,7 @@ pub fn collect_commits_since(
 
     while current != base {
         commits.push(current.clone());
-        let parents = read_parents(objects_dir, &current)?;
+        let parents = read_commit(objects_dir, &current)?.parents;
         match parents.into_iter().next() {
             Some(parent) => current = parent,
             None => break,

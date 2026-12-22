@@ -1,13 +1,11 @@
 use std::fs;
 use std::path::Path;
 
-use crate::RepoPaths;
-
 /// Reads `.pit/HEAD`, returning `(optional_ref_path, optional_parent_commit_hex)`.
 pub fn resolve_head(pit_dir: &Path) -> Result<(Option<String>, Option<String>), String> {
     let head_path = pit_dir.join("HEAD");
-    let head = fs::read_to_string(&head_path)
-        .map_err(|e| format!("Failed to read .pit/HEAD: {e}"))?;
+    let head =
+        fs::read_to_string(&head_path).map_err(|e| format!("Failed to read .pit/HEAD: {e}"))?;
     let head = head.trim();
 
     if let Some(ref_rel) = head.strip_prefix("ref: ") {
@@ -42,15 +40,13 @@ fn collect_refs(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), S
         let name = entry.file_name().to_string_lossy().to_string();
         let full = if prefix.is_empty() {
             name
-        }
-        else {
+        } else {
             format!("{prefix}/{name}")
         };
 
         if path.is_dir() {
             collect_refs(&path, &full, out)?;
-        }
-        else if path.is_file() {
+        } else if path.is_file() {
             out.push(full);
         }
     }
@@ -58,58 +54,73 @@ fn collect_refs(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), S
     Ok(())
 }
 
-pub fn list_branches() -> Result<Vec<String>, String> {
-    let mut branches = Vec::new();
-    collect_refs(&RepoPaths::open().heads_dir, "", &mut branches)?;
-    branches.sort();
-    Ok(branches)
+/// Lists reference names relative to `dir`, including nested names.
+pub fn list_refs(dir: &Path) -> Result<Vec<String>, String> {
+    let mut refs = Vec::new();
+    collect_refs(dir, "", &mut refs)?;
+    refs.sort();
+    Ok(refs)
+}
+
+pub fn list_branches(pit_dir: &Path) -> Result<Vec<String>, String> {
+    list_refs(&pit_dir.join("refs/heads"))
+}
+
+/// Writes a reference value, including symbolic HEAD values.
+pub fn write_ref(pit_dir: &Path, name: &str, value: &str) -> Result<(), String> {
+    let path = pit_dir.join(name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create ref dir: {e}"))?;
+    }
+    fs::write(path, format!("{value}\n")).map_err(|e| format!("Failed to update ref '{name}': {e}"))
+}
+
+/// Advances the current branch, or HEAD itself when detached.
+pub fn update_head_ref(
+    pit_dir: &Path,
+    head_ref: Option<&str>,
+    commit_hex: &str,
+) -> Result<(), String> {
+    write_ref(pit_dir, head_ref.unwrap_or("HEAD"), commit_hex)
 }
 
 fn validate_branch_name(name: &str) -> Result<(), String> {
     if name.is_empty()
-     || name.starts_with('/')
-     || name.ends_with('/')
-     || name.contains("..")
-     || name.contains(' ')
-     || name.contains('\\')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.contains("..")
+        || name.contains(' ')
+        || name.contains('\\')
     {
         return Err(format!("Invalid branch name: '{name}'"));
     }
     Ok(())
 }
 
-pub fn create_branch(name: &str, commit_hex: &str)-> Result<(), String> {
+pub fn create_branch(pit_dir: &Path, name: &str, commit_hex: &str) -> Result<(), String> {
     validate_branch_name(name)?;
-    let ref_path = &RepoPaths::open().refs_dir.join(name);
+    let ref_name = format!("refs/heads/{name}");
+    let ref_path = pit_dir.join(&ref_name);
 
     if ref_path.exists() {
         return Err(format!("A branch named '{name}' already exists"));
     }
 
-    if let Some(parent) = ref_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create branch dir: {e}"))?;
-    }
-
-    fs::write(&ref_path, format!("{commit_hex}\n"))
-        .map_err(|e| format!("Failed to create branch '{name}: {e}'"))?;
-
-    Ok(())
+    write_ref(pit_dir, &ref_name, commit_hex)
 }
 
-pub fn delete_branch(name: &str) -> Result<(), String> {
-    let (head_ref, _) = resolve_head(&RepoPaths::open().pit_dir)?;
+pub fn delete_branch(pit_dir: &Path, name: &str) -> Result<(), String> {
+    let (head_ref, _) = resolve_head(pit_dir)?;
     if head_ref.as_deref() == Some(&format!("refs/heads/{name}")) {
         return Err(format!("Cannot delete branch '{name}' while checked out"));
     }
 
-    let ref_path = &RepoPaths::open().heads_dir.join(name);
+    let ref_path = pit_dir.join("refs/heads").join(name);
     if !ref_path.exists() {
         return Err(format!("Branch '{name}' not found"));
     }
 
-    fs::remove_file(&ref_path)
-        .map_err(|e| format!("Failed to delete branch '{name}': {e}"))?;
+    fs::remove_file(ref_path).map_err(|e| format!("Failed to delete branch '{name}': {e}"))?;
 
     Ok(())
 }
@@ -125,7 +136,9 @@ pub fn read_branch(pit_dir: &Path, name: &str) -> Result<String, String> {
         .map_err(|e| format!("Failed to read branch '{name}': {e}"))?;
     let hash = hash.trim().to_string();
     if hash.len() != 40 {
-        return Err(format!("Corrupted branch ref '{name}': invalid hash '{hash}'"));
+        return Err(format!(
+            "Corrupted branch ref '{name}': invalid hash '{hash}'"
+        ));
     }
 
     Ok(hash)

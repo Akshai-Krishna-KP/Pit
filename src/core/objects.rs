@@ -1,7 +1,7 @@
+use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use flate2::Compression;
-use sha1::{Sha1, Digest};
+use sha1::{Digest, Sha1};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,9 +24,12 @@ impl ObjectType {
             ObjectType::Tag => "tag",
         }
     }
+}
 
-    /// Parses a Git object header word back into an `ObjectType`.
-    pub fn from_str(s: &str) -> Result<Self, String> {
+impl std::str::FromStr for ObjectType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "blob" => Ok(ObjectType::Blob),
             "tree" => Ok(ObjectType::Tree),
@@ -56,7 +59,11 @@ pub fn hash_object(obj_type: ObjectType, content: &[u8]) -> [u8; 20] {
 
 /// Prepends `<type> <len>\0`, hashes with SHA-1, zlib-compresses, and writes to `.pit/objects/`.
 /// Returns the raw 20-byte SHA-1 hash.
-pub fn write_object(objects_dir: &Path, obj_type: ObjectType, content: &[u8],) -> Result<[u8; 20], String> {
+pub fn write_object(
+    objects_dir: &Path,
+    obj_type: ObjectType,
+    content: &[u8],
+) -> Result<[u8; 20], String> {
     let hash_bytes: [u8; 20] = hash_object(obj_type, content);
     let hash_hex = hex::encode(hash_bytes);
     let obj_path = object_path(objects_dir, &hash_hex)?;
@@ -64,8 +71,7 @@ pub fn write_object(objects_dir: &Path, obj_type: ObjectType, content: &[u8],) -
     // Content-addressed: skip writing if this exact object already exists
     if !obj_path.exists() {
         if let Some(parent) = obj_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create object dir: {e}"))?;
+            fs::create_dir_all(parent).map_err(|e| format!("Failed to create object dir: {e}"))?;
         }
 
         let header = format!("{} {}\0", obj_type.as_str(), content.len());
@@ -80,8 +86,7 @@ pub fn write_object(objects_dir: &Path, obj_type: ObjectType, content: &[u8],) -
             .finish()
             .map_err(|e| format!("Failed to finish compression: {e}"))?;
 
-        fs::write(&obj_path, compressed)
-            .map_err(|e| format!("Failed to write object: {e}"))?;
+        fs::write(&obj_path, compressed).map_err(|e| format!("Failed to write object: {e}"))?;
     }
 
     Ok(hash_bytes)
@@ -90,8 +95,8 @@ pub fn write_object(objects_dir: &Path, obj_type: ObjectType, content: &[u8],) -
 /// Reads and decompresses an object from `.pit/objects/`, returning `(ObjectType, raw_body)`.
 pub fn read_object(objects_dir: &Path, hash_hex: &str) -> Result<(ObjectType, Vec<u8>), String> {
     let obj_path = object_path(objects_dir, hash_hex)?;
-    let compressed = fs::read(&obj_path)
-        .map_err(|e| format!("Failed to read object '{hash_hex}': {e}"))?;
+    let compressed =
+        fs::read(&obj_path).map_err(|e| format!("Failed to read object '{hash_hex}': {e}"))?;
 
     let mut decoder = ZlibDecoder::new(&compressed[..]);
     let mut data = Vec::new();
@@ -124,5 +129,32 @@ pub fn read_object(objects_dir: &Path, hash_hex: &str) -> Result<(ObjectType, Ve
         ));
     }
 
-    Ok((ObjectType::from_str(type_str)?, body))
+    Ok((type_str.parse()?, body))
+}
+/// Reads and validates a blob object, returning its raw content.
+pub fn read_blob(objects_dir: &Path, sha1: [u8; 20]) -> Result<Vec<u8>, String> {
+    let hash = hex::encode(sha1);
+    let (object_type, content) = read_object(objects_dir, &hash)?;
+    if object_type != ObjectType::Blob {
+        return Err(format!("Expected blob object for '{hash}'"));
+    }
+    Ok(content)
+}
+
+/// Writes a text object with a blank header separator and a final newline.
+pub fn write_message_object(
+    objects_dir: &Path,
+    object_type: ObjectType,
+    headers: &str,
+    message: &str,
+) -> Result<String, String> {
+    let mut body = format!("{}\n\n{message}", headers.trim_end_matches('\n'));
+    if !body.ends_with('\n') {
+        body.push('\n');
+    }
+    Ok(hex::encode(write_object(
+        objects_dir,
+        object_type,
+        body.as_bytes(),
+    )?))
 }

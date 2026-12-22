@@ -1,12 +1,11 @@
-
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::collections::BTreeSet;
 
-use crate::core::index::{Index, IndexEntry};
-use crate::core::objects::{write_object, ObjectType};
-use crate::core::fs::collect_files;
 use crate::RepoPaths;
+use crate::core::fs::collect_files;
+use crate::core::index::{Index, IndexEntry};
+use crate::core::objects::{ObjectType, write_object};
 
 // Add command should read the content in the files
 // and wrap the content in a blob with header
@@ -27,10 +26,10 @@ pub fn run(files: &Vec<String>) -> Result<(), String> {
     let index_path = Path::new(".pit").join("index");
     let mut index = Index::load(&index_path)?;
 
-    for file_path in file_paths {        
+    for file_path in file_paths {
         // Get the content of the file
         let content = fs::read(&file_path)
-            .map_err(|e| format!("Failed to  read '{}': {e}",  file_path.display()))?;
+            .map_err(|e| format!("Failed to  read '{}': {e}", file_path.display()))?;
 
         // Build, hash, compress, and write blob object
         let hash_bytes = write_object(&repo.objects_dir, ObjectType::Blob, &content)?;

@@ -1,41 +1,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Resolves `user.name` and `user.email` with Git's exact precedence:
-/// 1. Environment variable (`PIT_AUTHOR_NAME` / `PIT_AUTHOR_EMAIL`)
-/// 2. Local config (`.pit/config`)
-/// 3. Global config (`~/.pitconfig`)
-pub fn read_author(pit_dir: &Path) -> Result<(String, String), String> {
-    let local = pit_dir.join("config");
-    let global = std::env::var("HOME")
-        .ok()
-        .map(|home| Path::new(&home).join(".pitconfig"));
-
-    let lookup = |env_key: &str, cfg_key: &str| {
-        std::env::var(env_key)
-            .ok()
-            .filter(|v| !v.is_empty())
-            .or_else(|| read_config_value(&local, "user", cfg_key))
-            .or_else(|| {
-                global
-                    .as_deref()
-                    .and_then(|p| read_config_value(p, "user", cfg_key))
-            })
-    };
-
-    let name = lookup("PIT_AUTHOR_NAME", "name")
-        .ok_or("Missing author name (set PIT_AUTHOR_NAME or user.name in config)")?;
-    let email = lookup("PIT_AUTHOR_EMAIL", "email")
-        .ok_or("Missing author email (set PIT_AUTHOR_EMAIL or user.email in config)")?;
-
-    Ok((name, email))
-}
-
 /// Returns the global config path (`~/.pitconfig`).
 pub fn global_config_path() -> Option<PathBuf> {
     std::env::var("HOME")
         .ok()
         .map(|home| Path::new(&home).join(".pitconfig"))
+}
+
+/// Looks up a local value, falling back to the global configuration.
+pub fn effective_config_value(local: &Path, section: &str, key: &str) -> Option<String> {
+    read_config_value(local, section, key).or_else(|| {
+        global_config_path()
+            .as_deref()
+            .and_then(|path| read_config_value(path, section, key))
+    })
 }
 
 /// Splits `"user.name"` into `("user", "name")`.
@@ -44,7 +23,9 @@ pub fn parse_config_key(full_key: &str) -> Result<(&str, &str), String> {
         .split_once('.')
         .ok_or_else(|| format!("Invalid config key '{full_key}' (expected section.key)"))?;
     if section.is_empty() || key.is_empty() {
-        return Err(format!("Invalid config key '{full_key}' (expected section.key)"));
+        return Err(format!(
+            "Invalid config key '{full_key}' (expected section.key)"
+        ));
     }
     Ok((section, key))
 }
@@ -64,17 +45,15 @@ pub fn read_config_value(path: &Path, section: &str, key: &str) -> Option<String
             in_section = trimmed == target_header;
             continue;
         }
-        if in_section {
-            if let Some((k, v)) = trimmed.split_once('=') {
-                if k.trim() == key {
-                    return Some(v.trim().to_string());
-                }
-            }
+        if in_section
+            && let Some((k, v)) = trimmed.split_once('=')
+            && k.trim() == key
+        {
+            return Some(v.trim().to_string());
         }
     }
     None
 }
-
 
 /// Sets `section.key = value` in an INI-style config file, updating in place if present.
 pub fn write_config_value(
@@ -105,14 +84,13 @@ pub fn write_config_value(
             }
             continue;
         }
-        if in_section {
-            if let Some((k, _)) = trimmed.split_once('=') {
-                if k.trim() == key {
-                    *line = format!("\t{key} = {value}");
-                    key_updated = true;
-                    break;
-                }
-            }
+        if in_section
+            && let Some((k, _)) = trimmed.split_once('=')
+            && k.trim() == key
+        {
+            *line = format!("\t{key} = {value}");
+            key_updated = true;
+            break;
         }
     }
 
@@ -126,8 +104,7 @@ pub fn write_config_value(
     }
 
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create config dir: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
     }
 
     let output = format!("{}\n", lines.join("\n"));

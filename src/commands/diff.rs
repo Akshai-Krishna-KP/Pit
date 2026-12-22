@@ -1,11 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::IsTerminal;
 use std::path::Path;
 
 use crate::RepoPaths;
-use crate::core::index::{Index, IndexEntry};
-use crate::core::objects::{read_object, ObjectType};
+use crate::core::index::Index;
+use crate::core::objects::read_blob;
 use crate::core::refs::resolve_head;
 use crate::core::tree::load_tree_map;
 
@@ -60,14 +60,6 @@ fn diff_lines<'a>(old: &'a [&'a str], new: &'a [&'a str]) -> Vec<DiffLine<'a>> {
     out
 }
 
-fn read_blob_bytes(objects_dir: &Path, sha1: [u8; 20]) -> Result<Vec<u8>, String> {
-    let (obj_type, content) = read_object(objects_dir, &hex::encode(sha1))?;
-    if obj_type != ObjectType::Blob {
-        return Err(format!("Expected blob object for {}", hex::encode(sha1)));
-    }
-    Ok(content)
-}
-
 fn print_file_diff(path: &str, old_bytes: &[u8], new_bytes: &[u8], use_color: bool) {
     if old_bytes == new_bytes {
         return;
@@ -108,12 +100,7 @@ pub fn run(staged: bool) -> Result<(), String> {
     let use_color = std::io::stdout().is_terminal();
 
     let index = Index::load(&repo.index_file)?;
-    let index_map: BTreeMap<&str, &IndexEntry> = index
-        .entries
-        .iter()
-        .filter(|e| e.stage() == 0)
-        .map(|e| (e.path.as_str(), e))
-        .collect();
+    let index_map = index.stage_zero();
 
     if staged {
         // Mode 1: `pit diff --staged` (HEAD tree vs Index)
@@ -134,11 +121,11 @@ pub fn run(staged: bool) -> Result<(), String> {
             }
 
             let old_bytes = match old_sha {
-                Some(sha) => read_blob_bytes(&repo.objects_dir, sha)?,
+                Some(sha) => read_blob(&repo.objects_dir, sha)?,
                 None => Vec::new(),
             };
             let new_bytes = match new_sha {
-                Some(sha) => read_blob_bytes(&repo.objects_dir, sha)?,
+                Some(sha) => read_blob(&repo.objects_dir, sha)?,
                 None => Vec::new(),
             };
 
@@ -152,10 +139,9 @@ pub fn run(staged: bool) -> Result<(), String> {
                 continue;
             }
 
-            let old_bytes = read_blob_bytes(&repo.objects_dir, entry.sha1)?;
+            let old_bytes = read_blob(&repo.objects_dir, entry.sha1)?;
             let new_bytes = if disk_path.exists() {
-                fs::read(disk_path)
-                    .map_err(|e| format!("Failed to read '{path}': {e}"))?
+                fs::read(disk_path).map_err(|e| format!("Failed to read '{path}': {e}"))?
             } else {
                 Vec::new()
             };
