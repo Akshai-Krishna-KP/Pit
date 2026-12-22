@@ -30,6 +30,9 @@ enum Commands {
         message: String,
     },
     Log,
+    Rebase {
+        branch: String,
+    },
     Restore {
         #[arg(long)]
         staged: bool,
@@ -72,6 +75,7 @@ fn main() {
         Commands::Config { global, key, value } => commands::config::run(&key, value.as_deref(), global),
         Commands::Switch { create, detach, target } => commands::switch::run(&target, create, detach),
         Commands::Restore { staged, files } => commands::restore::run(&files, staged),
+        Commands::Rebase { branch } => commands::rebase::run(&branch),
     };
 
     if let Err(err) = result {
